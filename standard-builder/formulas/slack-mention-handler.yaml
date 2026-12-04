@@ -1,0 +1,378 @@
+schema: 2
+name: slack-mention-handler
+title: Handle a Slack mention
+version: 2.0.3
+description: |-
+  Handle incoming Slack mentions and notifications: extract conversation context,
+  load surrounding messages and participants, classify whether action is needed vs.
+  purely informational, investigate incidents or feature requests using tools and
+  knowledge, loop in relevant stakeholders, and prepare drafts for human approval
+  before responding.
+input:
+  type: object
+  required: [body]
+  properties:
+    body:
+      type: string
+      description: The Slack mention message text, instruction, or incoming notification content
+    channel:
+      type: string
+      description: Slack channel or conversation ID (e.g. C01234567)
+      default: ""
+    thread_ts:
+      type: string
+      description: Slack thread timestamp if the mention occurred within a thread
+      default: ""
+    event:
+      type: string
+      description: Full Slack event payload JSON if available from automation webhook
+      default: ""
+state:
+  schema:
+    type: object
+    properties:
+      extract_context_attempts:
+        type: integer
+        minimum: 0
+      record_fyi_attempts:
+        type: integer
+        minimum: 0
+      investigate_and_draft_attempts:
+        type: integer
+        minimum: 0
+      send_response_attempts:
+        type: integer
+        minimum: 0
+  initial:
+    extract_context_attempts: "0"
+    record_fyi_attempts: "0"
+    investigate_and_draft_attempts: "0"
+    send_response_attempts: "0"
+start:
+  goto: [extract_context]
+steps:
+  - id: extract_context
+    title: Extract context and surrounding messages
+    prompt: |-
+      Extract context for this Slack mention:
+
+      {{ .Input.body }}
+
+      1. Identify the conversation coordinates from inputs:
+         - Channel ID: `{{ .Input.channel }}`
+         - Thread timestamp: `{{ .Input.thread_ts }}`
+         - Raw event payload (if provided): `{{ .Input.event }}`
+      2. Call `nested_read_slack_channel` to read recent messages from the bound Slack channel.
+         Locate the mention message and collect a window of messages before and after it in the channel/thread.
+      3. Identify all people involved:
+         - Author of the mention message.
+         - Any users mentioned or tagged (`<@U...>` syntax or usernames).
+         - Active contributors in the surrounding thread or channel conversation.
+      4. Extract any links, tickets, URLs, commit hashes, Jaeger trace IDs/URLs, or error logs referenced.
+      5. Determine whether this mention is:
+         - Purely informational (`action_needed: no`): an announcement, FYI, status broadcast, casual mention, or acknowledgment requiring no response or action.
+         - Actionable (`action_needed: yes`): a bug report, incident investigation request, feature request or feedback, request for a call/meeting, question, or task requiring action.
+      6. Classify the task category into one of: `investigation`, `bug`, `feature`, `call`, or `general`.
+      7. Call `nested_formula_step_output` with:
+         - Output field `action_needed`: "yes" or "no"
+         - Output field `category`: the classified task category
+         - Output field `participants`: comma-separated user handles or IDs
+         - Output field `channel`: channel ID
+         - Output field `thread_ts`: thread timestamp
+         - Output field `summary`: A clear overview of the context, ending with:
+           action_needed: yes (or no)
+           category: <category>
+           participants: <participants>
+    output:
+      type: object
+      required: [summary, action_needed, category, participants, channel, thread_ts]
+      properties:
+        summary:
+          type: string
+        action_needed:
+          type: string
+        category:
+          type: string
+        participants:
+          type: string
+        channel:
+          type: string
+        thread_ts:
+          type: string
+    maxVisits: 2
+    then:
+      goto: [extract_context_passed]
+  - id: record_fyi
+    title: Acknowledge receipt and record knowledge
+    prompt: |-
+      The mention from `extract_context` was classified as purely informational (FYI):
+
+      {{ .Steps.extract_context.Output | toJson }}
+
+      1. Evaluate whether the message and surrounding context contain durable facts,
+         architectural updates, environment status, or team decisions worth capturing.
+      2. If durable knowledge is present:
+         - Call `nested_knowledge_bootstrap` to load relevant center guidelines.
+         - Call `nested_knowledge_put` to record or update the knowledge page with valid frontmatter.
+      3. Note that the mention was acknowledged (reaction :eyes: / :white_check_mark: noted).
+      4. Do NOT draft or post an unnecessary message to Slack.
+      5. Call `nested_formula_step_output` with a concise summary confirming that the mention
+         was acknowledged, receipt confirmed, and any relevant facts stored into knowledge.
+         End the turn.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 2
+    then:
+      goto: [record_fyi_passed]
+  - id: investigate_and_draft
+    title: Investigate context, consult knowledge, and draft response
+    prompt: |-
+      Handle the actionable mention from `extract_context`:
+
+      {{ .Steps.extract_context.Output | toJson }}
+
+      1. Read the classified category from the upstream summary (investigation, bug, feature, call, general).
+      2. Execute the domain procedure for that category:
+         - **Investigation / Incident**:
+           Collect all error messages, links, URLs, and resources from the conversation.
+           Call `nested_knowledge_search` and `nested_knowledge_get` for relevant runbooks, service architecture,
+           and known failure modes. Check if additional diagnostic data should be collected using available tools
+           (Jaeger traces via Jaeger URL/trace ID, Jira ticket details, commits via `git` and pull or merge requests via `nested_git_change_request`,
+           or peer debugging agents via `nested_a2a_send_message`). Synthesize findings with evidence.
+         - **Feature Request / Feature Comment**:
+           Search knowledge (`nested_knowledge_search`) and project specs (`docs/design/`, SRS/SDD) to inspect
+           existing behavior, supported features, and planned work.
+           Formulate:
+           a) A clear restatement of what was understood from the user's request.
+           b) Concrete next actions required from the user or team (clarifications needed, drafting an SRS via
+              feature-develop formula, or architectural trade-offs).
+         - **Bug Report**:
+           Identify the affected component, reproduction clues, and repository. Check knowledge and recent git history
+           for regressions or known workarounds. Outline reproduction steps and proposed fix path.
+         - **Call / Meeting Request**:
+           Summarize the meeting topic, relevant background context from messages and knowledge, and proposed prep points.
+         - **General Inquiry / Comment**:
+           Formulate an accurate, knowledge-grounded response addressing the inquiry.
+      3. **Stakeholder Cross-Check**:
+         Search knowledge (`nested_knowledge_search` / `nested_knowledge_list`) for code owners, service maintainers,
+         or subject-matter experts who may have an interest in or relevant context for this topic.
+         Identify their user handles or names to propose mentioning them in the response so they can comment or contribute ideas.
+      4. **Prepare Draft Response**:
+         Assemble a polished Slack draft response containing:
+         - Restatement of understanding.
+         - Collected findings, investigation data, or feature status.
+         - Clear proposed next steps or instructions for the user.
+         - Tagged colleagues / stakeholders to loop in for ideas or comments.
+      5. Call `nested_formula_step_output` recording:
+         - Output field `draft_response`: the complete formatted text to be posted to Slack.
+         - Output field `category`: the task category.
+         - Output field `people_to_mention`: list of teammates suggested to loop in.
+         - Output field `summary`: one-line summary of the drafted response and recommendations.
+      6. Do NOT send the message to Slack yet. End the turn so human approval can be requested.
+    output:
+      type: object
+      required: [summary, draft_response, category, people_to_mention]
+      properties:
+        summary:
+          type: string
+        draft_response:
+          type: string
+        category:
+          type: string
+        people_to_mention:
+          type: string
+    maxVisits: 3
+    then:
+      goto: [investigate_and_draft_passed]
+  - id: approve_draft
+    title: Human review of draft response
+    prompt: |-
+      Present the prepared Slack response for human approval before sending:
+
+      1. Read `draft_response`, `category`, and `people_to_mention` from this JSON object, the
+         output of step `investigate_and_draft`:
+
+         {{ .Steps.investigate_and_draft.Output | toJson }}
+      2. Present a clear summary to the human operator:
+         - Understanding of the mention and classified task category.
+         - Key findings, diagnostic data, or knowledge references gathered.
+         - Proposed next steps or instructions for the requester.
+         - Colleagues / stakeholders recommended to mention.
+         - Exact text of the proposed Slack response (`draft_response`).
+      3. Await human decision:
+         - If approved, the formula will proceed to `send_response`.
+         - If the operator returns with a "revise" note, apply their feedback to the draft, call
+           `nested_formula_step_output` with output field `draft_response` set to the updated text, and present the updated summary.
+         - Do not post to Slack in this step. End the turn.
+    check:
+      human:
+        prompt: Approve, request changes, or reject this result.
+        allowRevise: true
+        maxRevisions: 3
+    then:
+      goto: [send_response]
+  - id: send_response
+    title: Send approved response to Slack
+    prompt: |-
+      The human operator approved the draft response. Post the response to Slack:
+
+      1. Take the approved `draft_response`. The draft from step `investigate_and_draft` is:
+
+         {{ .Steps.investigate_and_draft.Output | toJson }}
+
+         The output of the approval step `approve_draft` is:
+
+         {{ with .Steps.approve_draft }}{{ .Output | toJson }}{{ end }}
+
+         When the approval output has a `draft_response`, that revised text is the approved
+         one. Otherwise use the draft from `investigate_and_draft`.
+      2. Output the approved response so it is sent to the originating Slack thread/channel
+         (via automation write-back or Slack channel post).
+      3. Call `nested_formula_step_output` with:
+         - Output field `draft_response`: the approved text.
+         - Output field `sent_message`: the exact response text sent.
+         - Output field `summary`: Confirmation that the approved response was posted to Slack.
+      4. End the turn.
+    output:
+      type: object
+      required: [summary, draft_response, sent_message]
+      properties:
+        summary:
+          type: string
+        draft_response:
+          type: string
+        sent_message:
+          type: string
+    maxVisits: 2
+    then:
+      goto: [send_response_passed]
+gates:
+  - id: extract_context_passed
+    title: Extract context and surrounding messages passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Messages around the mention were loaded with nested_read_slack_channel (or extracted from event), thread/channel coordinates identified, involved people collected, and the summary explicitly reports action_needed: yes or no with classified task category.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [after_extract]
+        - id: retry
+          when: state.extract_context_attempts < 1
+          set:
+            extract_context_attempts: state.extract_context_attempts + 1
+          goto: [extract_context]
+        - id: give_up
+          default: true
+          fail:
+            reason: extract_context did not pass its check
+  - id: record_fyi_passed
+    title: Acknowledge receipt and record knowledge passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Informational mention was acknowledged without generating unwanted Slack chatter. Knowledge base was checked and updated via nested_knowledge_put if durable facts were present.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          complete:
+            summary: |-
+              Completed.
+        - id: retry
+          when: state.record_fyi_attempts < 1
+          set:
+            record_fyi_attempts: state.record_fyi_attempts + 1
+          goto: [record_fyi]
+        - id: give_up
+          default: true
+          fail:
+            reason: record_fyi did not pass its check
+  - id: investigate_and_draft_passed
+    title: Investigate context, consult knowledge, and draft response passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Task decision was made per category (investigation, bug, feature, call). Relevant tools, links, and knowledge were consulted. For feature requests, understanding and next actions were explicitly formulated. Knowledge was checked for interested teammates to mention. A complete draft response was recorded in output field draft_response. No message was posted to Slack yet.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [approve_draft]
+        - id: retry
+          when: state.investigate_and_draft_attempts < 2
+          set:
+            investigate_and_draft_attempts: state.investigate_and_draft_attempts + 1
+          goto: [investigate_and_draft]
+        - id: give_up
+          default: true
+          fail:
+            reason: investigate_and_draft did not pass its check
+  - id: send_response_passed
+    title: Send approved response to Slack passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          The approved draft response from output field draft_response was sent to the Slack thread/channel (or emitted as final task response for automation write-back). No unauthorized changes made to the approved draft.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          complete:
+            summary: |-
+              Completed.
+        - id: retry
+          when: state.send_response_attempts < 1
+          set:
+            send_response_attempts: state.send_response_attempts + 1
+          goto: [send_response]
+        - id: give_up
+          default: true
+          fail:
+            reason: send_response did not pass its check
+  - id: after_extract
+    title: Action needed?
+    resolver: jev
+    # Default evidence is only extract_context_passed, which has no step output.
+    evidence:
+      extract_summary: "{{ .Steps.extract_context.Output.summary }}"
+      action_needed: "{{ .Steps.extract_context.Output.action_needed }}"
+    questions:
+      - id: action_needed
+        type: bool
+        prompt: |-
+          Read the evidence fields from `extract_context`. `action_needed` is
+          `yes` or `no`. `extract_summary` ends with an `action_needed` line.
+          Answer false only when `action_needed` is `no`, or that line says
+          `action_needed: no`: the mention is purely informational, an
+          announcement, an FYI, a general broadcast, or does not require the
+          user or team to take any action or provide a response.
+          Answer true in every other case: when there is an explicit or implicit ask,
+          a bug report, an incident investigation request, a feature request or comment,
+          a call or meeting request, a question, or any action requested.
+    route:
+      mode: rules
+      routes:
+        - id: informational
+          when: answers.action_needed == false
+          goto: [record_fyi]
+        - id: actionable
+          default: true
+          goto: [investigate_and_draft]

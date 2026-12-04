@@ -1,0 +1,42 @@
+apiVersion: nested.ai/pack/v1
+name: standard-documenter
+version: 0.2.0
+description: >-
+  Standard Nested documenter agent capability pack: documents (docx),
+  presentations (pptx), spreadsheets (xlsx), PDFs, marketing copy, and
+  internal communications — skills, subagents, formulas, and the Python
+  document toolchain.
+tags:
+  - nested
+  - documenter
+  - standard
+  - documentation
+  - presentations
+  - copywriting
+compat:
+  agentMin: "0.0.0"
+setup:
+  - install-doc-tools.sh
+contents:
+  skills:
+    - content-strategy
+    - copy-editing
+    - copywriting
+    - docx
+    - internal-comms
+    - pdf
+    - pptx
+    - theme-factory
+    - typography
+    - xlsx
+  subagents:
+    - content-copywriter
+    - content-documentation-writer
+    - content-editor
+    - content-presentation-designer
+  formulas:
+    - copy-write
+    - document-create
+    - presentation-create
+  setup:
+    - install-doc-tools.sh

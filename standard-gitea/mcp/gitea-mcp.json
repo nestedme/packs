@@ -1,0 +1,23 @@
+{
+  "name": "gitea-mcp",
+  "serverName": "gitea-mcp",
+  "version": "1.13.0",
+  "description": "Gitea MCP server (gitea/gitea-mcp) for one Gitea instance",
+  "transport": "stdio",
+  "runtime": {
+    "command": "gitea-mcp",
+    "args": ["-t", "stdio"],
+    "env": {
+      "GITEA_HOST": "${GITEA_HOST}",
+      "GITEA_ACCESS_TOKEN": "${GITEA_ACCESS_TOKEN}"
+    }
+  },
+  "credentials": {
+    "required": {
+      "env": ["GITEA_HOST", "GITEA_ACCESS_TOKEN"]
+    },
+    "help": "GITEA_HOST is the Gitea instance base URL (Create MCP connector on the Git accounts page shows it). GITEA_ACCESS_TOKEN is a Gitea personal access token for the account the agent acts as."
+  },
+  "env": {},
+  "headers": {}
+}

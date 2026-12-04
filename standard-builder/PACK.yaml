@@ -1,0 +1,118 @@
+apiVersion: nested.ai/pack/v1
+name: standard-builder
+version: 0.31.0
+description: >-
+  Standard Nested builder agent capability pack, mirrored from the
+  staging `builder` deployment (skills, subagents, formulas, MCP).
+tags:
+  - nested
+  - builder
+  - standard
+compat:
+  agentMin: "0.0.0"
+env:
+  - name: GH_TOKEN
+    required: false
+    description: >-
+      Optional GitHub token for the `gh` CLI. When bound, every boot sets git's
+      github.com credentials and author from this account, for free-form
+      topics and GitHub automations whose creator has not connected GitHub.
+      Repositories Nested routes get git access from Nested.
+setup:
+  - install-go.sh
+  - install-ronyup.sh
+  - install-gh.sh
+  - install-graphify.sh
+# Services run on every boot after setup and are never stamped. configure-git.sh
+# sets git's github.com credentials and identity from the GH_TOKEN bound to the
+# current pod, and removes them when no token is bound. It works in the
+# background and exits at once, so it never holds up agent boot.
+services:
+  - file: configure-git.sh
+# What the agent remembers about the repositories a person works in: the facts
+# of a repository are recalled at task start, and written when a task closes.
+memory_events:
+  subjects:
+    - kind: repo
+      description: A git repository this person works in
+  items:
+    - on: task_start
+      recall: {type: Entity, subject: repo}
+    - on: task_close
+      capture: {type: Entity, subject: repo}
+      guidance: >-
+        Record standing facts about a repository: canonical remote, default
+        branch, who owns it, and which pack or CI path is authoritative. One
+        fact per record. A review narrative, a failed CI run or a ticket
+        dossier is an Episode, not a repository fact.
+contents:
+  skills:
+    - ai-slop-cleaner
+    - code-refactoring
+    - composition-patterns
+    - storybook
+    - working-with-legacy-code
+    - conventional-commits
+    - go-modern
+    - code-review
+    - react-performance
+    - frontend-testing
+    - shadcn
+    - typography
+    - refactoring-patterns
+    - webmcp
+    - frontend-design
+    - clean-architecture
+    - go-testing
+    - design-tokens
+    - writing-tests
+    - code-formatting
+    - writing-plans
+    - ieee-830-srs
+    - ieee-1016-sdd
+    - verify-requirements
+    - release-it
+    - dashboard-ui
+    - nextjs-modern
+    - systematic-debugging
+    - verification-before-completion
+    - ux-quality
+    - user-journey
+    - executing-plans
+    - subagent-driven-development
+    - brainstorming
+    - using-git-worktrees
+    - using-superpowers
+    - finishing-a-development-branch
+    - test-driven-development
+    - receiving-code-review
+  subagents:
+    - agents-orchestrator
+    - engineering-autonomous-optimization-architect
+    - engineering-backend-architect
+    - engineering-code-reviewer
+    - engineering-codebase-onboarding-engineer
+    - engineering-database-optimizer
+    - engineering-git-workflow-master
+    - engineering-minimal-change-engineer
+    - engineering-multi-agent-systems-architect
+    - engineering-prompt-engineer
+    - engineering-senior-developer
+    - engineering-software-architect
+    - engineering-technical-writer
+  formulas:
+    - feature-develop
+    - small-task
+    - bug-fix
+    - code-review
+    - slack-mention-handler
+    - manage-sub-tasks
+  mcp:
+    - ronykit
+  setup:
+    - install-go.sh
+    - install-ronyup.sh
+    - install-gh.sh
+    - install-graphify.sh
+  services:
+    - configure-git.sh

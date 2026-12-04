@@ -1,0 +1,420 @@
+schema: 2
+name: feature-develop
+title: Develop a feature
+version: 3.4.0
+description: |-
+  Use this formula when developing a new feature or changing an existing one.
+  Linear route tree: SRS (IEEE 830 / PRD) → SDD (IEEE 1016) → human approve SDD →
+  implement from both documents → verify and fix until the project gate passes.
+  The verify step retries through a gate until the check passes or the attempt
+  cap is reached.
+input:
+  type: object
+  required: [description, feature]
+  properties:
+    description:
+      type: string
+      description: "Intended behavior: functional and non-functional requirements"
+    feature:
+      type: string
+      description: Feature or change slug (directory name, kebab-case)
+state:
+  schema:
+    type: object
+    properties:
+      write_srs_attempts:
+        type: integer
+        minimum: 0
+      write_sdd_attempts:
+        type: integer
+        minimum: 0
+      implement_attempts:
+        type: integer
+        minimum: 0
+      verify_and_fix_attempts:
+        type: integer
+        minimum: 0
+      open_pr_attempts:
+        type: integer
+        minimum: 0
+  initial:
+    write_srs_attempts: "0"
+    write_sdd_attempts: "0"
+    implement_attempts: "0"
+    verify_and_fix_attempts: "0"
+    open_pr_attempts: "0"
+start:
+  goto: [write_srs]
+steps:
+  - id: write_srs
+    title: Write SRS or PRD
+    prompt: |-
+      Write requirements for {{ .Input.feature }} from this intent:
+
+      {{ .Input.description }}
+
+      1. Read skill `ieee-830-srs` in full, then follow it.
+      2. Choose SRS (IEEE 830 / 29148) vs PRD per that skill. For a software
+         module, write `docs/design/{{ .Input.feature }}-srs.md`.
+      3. Look up any other skills the document needs (brainstorming only if
+         the intent is still a raw idea; writing-plans is not this step).
+      4. Ask only when a Must requirement cannot be written without guessing.
+         Call nested_request_user_input and stop. Otherwise draft the file.
+      5. Before finishing, read skill `verify-requirements` and apply it to
+         the file vs the intent above. Fix gaps in the document.
+      6. Do not write an SDD or any implementation. Leave status: draft.
+      7. End with the repo-relative path and JSON:
+         {"pass": true, "path": "docs/design/{{ .Input.feature }}-srs.md"} or pass false.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 2
+    then:
+      goto: [write_srs_passed]
+  - id: write_sdd
+    title: Write SDD
+    prompt: |-
+      Write the Software Design Description for {{ .Input.feature }}.
+
+      1. Read skill `ieee-1016-sdd` in full, then follow it (IEEE 1016-2009).
+      2. Read the SRS/PRD **file** from the write_srs step (see Upstream
+         steps). Do not rely on a truncated summary. Path is typically
+         `docs/design/{{ .Input.feature }}-srs.md`.
+      3. Write `docs/design/{{ .Input.feature }}-sdd.md` with status: draft. Trace every
+         Must FR and NFR to a design element.
+      4. Look up design skills the SDD needs (clean-architecture, ronykit
+         layout, frontend-design / design-tokens only if the SRS includes UI).
+      5. Ask via nested_request_user_input only if a Must design choice cannot
+         be made from the SRS. Otherwise draft.
+      6. Share `docs/design/{{ .Input.feature }}-sdd.md` with `nested_share_file`
+         and set output field `sdd` to its returned `url` via
+         `nested_formula_step_output`. When that tool is not available, set
+         `sdd` to the file path.
+      7. Do not implement or scaffold. Do not set status: approved.
+    output:
+      type: object
+      required: [summary, sdd]
+      properties:
+        summary:
+          type: string
+        sdd:
+          type: string
+    maxVisits: 2
+    then:
+      goto: [write_sdd_passed]
+  - id: approve_sdd
+    title: Human review of SDD
+    prompt: |-
+      The SDD for {{ .Input.feature }} is ready for a human decision.
+
+      1. Open `docs/design/{{ .Input.feature }}-sdd.md` and `docs/design/{{ .Input.feature }}-srs.md`.
+      2. First pass (no operator note yet): do not rewrite the SDD. Call
+         `nested_share_file` on `docs/design/{{ .Input.feature }}-sdd.md` and set
+         output field `sdd` to its returned `url` (or to the file path when
+         that tool is not available) via `nested_formula_step_output` so the human reviewer can open the full
+         SDD in the UI. Write a short review brief covering purpose, main modules, API
+         surface, persistence, test plan, and residual open issues. End the
+         turn.
+      3. If this turn is a restart after a human "revise" decision, an
+         operator note is surfaced to you: apply the requested changes
+         directly to `docs/design/{{ .Input.feature }}-sdd.md` (still following
+         `ieee-1016-sdd`), record the change under its revision history, re-share
+         the updated `docs/design/{{ .Input.feature }}-sdd.md` via `nested_share_file`
+         and update output field `sdd` via `nested_formula_step_output`, then end
+         with an updated brief describing what changed. Do not implement or
+         scaffold — only the design document.
+      4. A human gate will approve, reject, or revise. Do not set
+         status: approved yourself.
+    output:
+      type: object
+      required: [summary, sdd]
+      properties:
+        summary:
+          type: string
+        sdd:
+          type: string
+    check:
+      human:
+        prompt: Approve, request changes, or reject this result.
+        allowRevise: true
+        maxRevisions: 3
+    then:
+      goto: [implement]
+  - id: implement
+    title: Implement from SRS and SDD
+    prompt: |-
+      Implement {{ .Input.feature }} from the approved design documents.
+
+      1. Before you create, switch, or commit on any branch, record `base`,
+         the topic's branch the pull request will merge into. The branch checked
+         out now tracks it, so `git rev-parse --abbrev-ref '@{upstream}'` prints
+         `origin/<base>`. Without an upstream, use the repository's default
+         branch: `git symbolic-ref --short refs/remotes/origin/HEAD` without
+         `origin/`. Nothing has been pushed yet, so this is still the topic's
+         branch. Report the same `base` on every visit of this step.
+      2. Read both files on disk (not only Upstream summaries):
+         `docs/design/{{ .Input.feature }}-srs.md` and `docs/design/{{ .Input.feature }}-sdd.md`.
+         Treat them as the specification of record (create knowledge from
+         those two documents in your working context).
+      3. Read skills that match the SDD: executing-plans, test-driven-development,
+         writing-tests, plus stack skills (ronykit / clean-architecture /
+         go-testing / go-modern for backend; nextjs-modern / shadcn /
+         frontend-testing for UI). Look up others as the SDD requires.
+      4. Implement only what the SDD specifies. If you must diverge, update
+         the SDD first and note it in revision history — do not silently
+         expand scope.
+      5. Add the tests the SDD testing design requires. Do not claim done
+         without writing them.
+      6. Commit the change and the two design documents on one branch of
+         this repository: the branch the task names, if it names one, else
+         the branch checked out now. When that is the repository's
+         default branch and no branch is named, commit on a new branch
+         made from it instead, so nothing is pushed to the default branch.
+         Do not push it; the open_pr step does.
+      7. Ask via nested_request_user_input only for a blocker the documents
+         cannot resolve.
+      8. Call nested_formula_step_output with output fields `summary`,
+         `branch`: the exact name of the branch that holds this run's
+         commits (`git rev-parse --abbrev-ref HEAD` right after the commit),
+         and `base` from step 1.
+    output:
+      type: object
+      required: [summary, branch, base]
+      properties:
+        summary:
+          type: string
+        branch:
+          type: string
+          minLength: 1
+          pattern: '^[A-Za-z0-9_][A-Za-z0-9_./+-]*$'
+        base:
+          type: string
+          minLength: 1
+          pattern: '^[A-Za-z0-9_][A-Za-z0-9_./+-]*$'
+    maxVisits: 2
+    then:
+      goto: [implement_passed]
+  - id: verify_and_fix
+    title: Verify and fix
+    prompt: |-
+      Verify the implementation of {{ .Input.feature }} and fix until the project
+      gate is green. This step is the retry loop (the formula engine cannot
+      cycle test → fix as separate DAG nodes).
+
+      1. Read skills `verification-before-completion` and `systematic-debugging`.
+      2. Identify the workspace verify command (RonyKIT: `make verify` from
+         backend/; fullstack UI: `make -C frontend verify` or
+         `bash frontend/verify.sh`; otherwise the repo's documented test/lint
+         gate). Run it fresh.
+      3. If it fails: diagnose, fix, re-run the same command. Repeat.
+      4. Commit every fix on `{{ .Steps.implement.Output.branch }}`, the
+         branch that holds this run's commits.
+      5. End the turn only when the gate exits 0. Put the command and a
+         short evidence summary in your last message.
+      6. If this turn is a restart after a failed gate, fix the reported
+         failures and re-run — do not re-implement from scratch.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 8
+    then:
+      goto: [verify_and_fix_passed]
+  - id: open_pr
+    title: Open pull request
+    prompt: |-
+      Open a pull request for {{ .Input.feature }} from the branch that holds this
+      run's commits: `{{ .Steps.implement.Output.branch }}` (output `branch` of the
+      implement step). Use exactly that branch below, even when another branch
+      is checked out now, and do not switch branches.
+
+      1. Confirm the branch has every commit from this formula (do not
+         include unrelated local changes).
+      2. The request merges into `{{ .Steps.implement.Output.base }}`, the topic's branch the
+         implement step recorded (output `base`) before anything was pushed. Use it
+         on every visit of this step, and do not work it out again from
+         `@{upstream}`. When `{{ .Steps.implement.Output.base }}` is the same name as
+         `{{ .Steps.implement.Output.branch }}`, the branch tracked its own pushed copy
+         (`@{upstream}` was `origin/{{ .Steps.implement.Output.branch }}`) and names no target:
+         in step 3 count against the repository's default branch instead,
+         `git fetch origin && git rev-list --count origin/HEAD..{{ .Steps.implement.Output.branch }}`,
+         and in step 5 leave `targetBranch` out, so Nested opens the request
+         into the topic's bound branch or, without one, the repository's
+         default branch.
+      3. Check that your branch has commits ahead of it:
+         `git fetch origin {{ .Steps.implement.Output.base }} && git rev-list --count origin/{{ .Steps.implement.Output.base }}..{{ .Steps.implement.Output.branch }}`.
+         If the count is 0, do not push and do not open a request: call
+         nested_formula_step_output with output fields `summary` (say that
+         the branch has no commits ahead of `{{ .Steps.implement.Output.base }}`), `branch`, and
+         `ahead` (0), then end the turn. The run stops with that summary.
+      4. Push the branch with plain `git push origin {{ .Steps.implement.Output.branch }}`.
+         Do not add `-u` or `--set-upstream`: the run's branch keeps tracking
+         the topic's branch. Nested configures the git credentials for the
+         topic's repository; do not add tokens to remote URLs.
+      5. Open the pull request (merge request on GitLab) with the
+         `nested_git_change_request` tool: action `open`, `sourceBranch`
+         `{{ .Steps.implement.Output.branch }}`, `targetBranch` `{{ .Steps.implement.Output.base }}`, `title`, `body`.
+         The call is idempotent: `existing: true` returns the open request
+         for the same branch, so do not open a second one.
+      6. If the tool is not available or answers `CONNECTOR_REQUIRED`, the
+         repository is on GitHub, and `gh auth status` succeeds (the
+         deployment's `GH_TOKEN`), open the pull request with GitHub CLI
+         instead: `gh pr create --head {{ .Steps.implement.Output.branch }} --base {{ .Steps.implement.Output.base }} --title <title> --body-file <file>`,
+         without `--base` when step 2 leaves the target out. If gh says
+         one is already open for the branch, use the URL it prints, or
+         `gh pr view {{ .Steps.implement.Output.branch }} --json url --jq .url`.
+      7. If the tool is not available or returns an error (for example
+         `GIT_UNAVAILABLE` on a topic without a git repository,
+         `CONNECTOR_REQUIRED`, or `GIT_TOKEN_SCOPE_MISSING`) and step 6
+         does not apply or fails too, call nested_request_user_input with
+         the exact error. Do not invent a pull request URL.
+      8. Call nested_formula_step_output with output fields `summary`
+         (one line), `pr` (the `changeRequest.url`, or the URL from
+         step 6), `branch` (the pushed branch), and `ahead` (the count
+         from step 3). End the turn.
+    output:
+      type: object
+      required: [summary, branch, ahead]
+      properties:
+        summary:
+          type: string
+        pr:
+          type: string
+          format: uri
+        branch:
+          type: string
+          minLength: 1
+          pattern: '^[A-Za-z0-9_][A-Za-z0-9_./+-]*$'
+        ahead:
+          type: integer
+          minimum: 0
+    maxVisits: 2
+    then:
+      goto: [open_pr_passed]
+gates:
+  - id: write_srs_passed
+    title: Write SRS or PRD passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          An SRS or PRD file exists on disk for this feature. Skill ieee-830-srs was followed. Skill verify-requirements passes: every capability in the intent is an FR or explicit out-of-scope; FRs have testable acceptance criteria; NFRs and open questions are present; status is draft. No SDD or application code was written.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [write_sdd]
+        - id: retry
+          when: state.write_srs_attempts < 1
+          set:
+            write_srs_attempts: state.write_srs_attempts + 1
+          goto: [write_srs]
+        - id: give_up
+          default: true
+          fail:
+            reason: write_srs did not pass its check
+  - id: write_sdd_passed
+    title: Write SDD passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          The SDD file for this feature exists on disk, follows ieee-1016-sdd, cites the SRS path, and traces every Must FR/NFR. status is draft. No application code or scaffold.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [approve_sdd]
+        - id: retry
+          when: state.write_sdd_attempts < 1
+          set:
+            write_sdd_attempts: state.write_sdd_attempts + 1
+          goto: [write_sdd]
+        - id: give_up
+          default: true
+          fail:
+            reason: write_sdd did not pass its check
+  - id: implement_passed
+    title: Implement from SRS and SDD passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Changes match the SDD. Required tests exist. No undocumented scope. Documents on disk were used, not only the brief.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [verify_and_fix]
+        - id: retry
+          when: state.implement_attempts < 1
+          set:
+            implement_attempts: state.implement_attempts + 1
+          goto: [implement]
+        - id: give_up
+          default: true
+          fail:
+            reason: implement did not pass its check
+  - id: verify_and_fix_passed
+    title: Verify and fix passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          The project's verify/test gate was run in this turn and exited 0. Evidence (command + result) is in the summary. Failures were fixed rather than ignored. Do not pass on a prior turn's output.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [open_pr]
+        - id: retry
+          when: state.verify_and_fix_attempts < 7
+          set:
+            verify_and_fix_attempts: state.verify_and_fix_attempts + 1
+          goto: [verify_and_fix]
+        - id: give_up
+          default: true
+          fail:
+            reason: verify_and_fix did not pass its check
+  - id: open_pr_passed
+    title: Open pull request passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          nested_formula_step_output recorded output field pr as an https URL for a pull request or merge request opened or found in this step, with nested_git_change_request, or with gh after that tool was unavailable or answered CONNECTOR_REQUIRED on GitHub. Do not pass if no pull request or merge request was opened or found.
+    route:
+      mode: rules
+      routes:
+        - id: nothing_ahead
+          when: steps.open_pr.output.ahead == 0
+          fail:
+            reason: open_pr found no commits on the run's branch ahead of the target and opened no pull request
+        - id: pass
+          when: answers.pass
+          complete:
+            summary: |-
+              Completed.
+        - id: retry
+          when: state.open_pr_attempts < 1
+          set:
+            open_pr_attempts: state.open_pr_attempts + 1
+          goto: [open_pr]
+        - id: give_up
+          default: true
+          fail:
+            reason: open_pr did not pass its check

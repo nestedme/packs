@@ -1,0 +1,151 @@
+schema: 2
+name: incident-investigate
+title: Investigate an incident
+version: 2.0.0
+description: |-
+  Use this formula to investigate a production incident end to end: scope the
+  symptom, locate the service's deployment (GitHub + Helm + Kubernetes via
+  Teleport), gather trace and log evidence, and produce a root-cause report.
+input:
+  type: object
+  required: [symptom, service]
+  properties:
+    symptom:
+      type: string
+      description: "What is wrong: error, latency, crash, and when it started (incident window)"
+    service:
+      type: string
+      description: Service name (or strongest hint) to investigate
+    environment:
+      type: string
+      description: Environment/cluster hint, e.g. production, staging
+start:
+  goto: [scope]
+steps:
+  - id: scope
+    title: Scope the symptom
+    prompt: |-
+      Restate the incident as a testable statement: `{{ .Input.symptom }}` affecting
+      service `{{ .Input.service }}` (environment: `{{ .Input.environment }}`). Pin the incident
+      time window and convert it once to epoch microseconds (Jaeger) and
+      RFC3339 (kubectl). Establish access: run the teleport-access skill —
+      mint the Machine ID bot identity with tbot and list kube clusters and
+      apps. If TELEPORT_BOT_TOKEN/TELEPORT_PROXY are missing, stop and report
+      the exact binding gap.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [scope_passed]
+  - id: locate
+    title: Locate the deployment
+    prompt: |-
+      Build the deployment map for `{{ .Input.service }}`. First the
+      github-deploy-evidence skill: find the repo, chart/overlay, release-name
+      and namespace candidates, and the last deploy commit. Then the
+      helm-release-discovery skill: confirm the Helm release, namespace, label
+      selectors, and the actual running pods and image tags.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [locate_passed]
+  - id: gather
+    title: Gather trace and log evidence
+    prompt: |-
+      Against the incident window and the pods found in locate: run
+      jaeger-tracing (search error=true and slow traces for `{{ .Input.service }}`,
+      fetch full traces, find the first failing/ballooning span and its pod)
+      and kubernetes-logs (bounded timestamped logs of those pods, --previous
+      when restarts > 0, events and describe). Cross-check trace IDs from logs
+      against traces and pod names from spans against logs.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [gather_passed]
+  - id: conclude
+    title: Confirm root cause and report
+    prompt: |-
+      State one root-cause hypothesis for `{{ .Input.symptom }}` as "if X then we
+      observe Y", confirm or refute it with one more targeted observation,
+      then write the report: Summary, Impact, Root cause (decisive evidence
+      quoted), Evidence (commands, trace IDs, pod names, commit SHAs),
+      Timeline, Suggested fix, Follow-ups. Read-only: propose changes, never
+      apply them.
+    check:
+      human:
+        prompt: Approve, request changes, or reject this result.
+        allowRevise: true
+        maxRevisions: 3
+    then:
+      complete:
+        summary: |-
+          Completed.
+gates:
+  - id: scope_passed
+    title: Scope the symptom passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Symptom, window, and service are pinned; teleport identity works (tsh status succeeds) or a precise access gap is reported.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [locate]
+        - id: give_up
+          default: true
+          fail:
+            reason: scope did not pass its check
+  - id: locate_passed
+    title: Locate the deployment passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          A concrete map exists: service → repo/chart → release → namespace → pods, with running image tags confirmed.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [gather]
+        - id: give_up
+          default: true
+          fail:
+            reason: locate did not pass its check
+  - id: gather_passed
+    title: Gather trace and log evidence passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Trace evidence and log evidence agree on the same failing component inside the incident window; every claim cites a trace ID or a quoted log line.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [conclude]
+        - id: give_up
+          default: true
+          fail:
+            reason: gather did not pass its check

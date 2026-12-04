@@ -1,0 +1,222 @@
+schema: 2
+name: presentation-create
+title: Create a presentation
+version: 2.0.0
+description: |-
+  Use this formula to produce a complete slide deck (.pptx) from source
+  material — e.g. "a presentation about how we built nested-agents".
+  Covers research, narrative outline, slide copy, deck build, and visual
+  verification.
+input:
+  type: object
+  required: [topic, audience]
+  properties:
+    topic:
+      type: string
+      description: "What the presentation is about (e.g. 'how we built nested-agents')"
+    audience:
+      type: string
+      description: "Who will watch it (e.g. 'engineering team', 'executives', 'conference talk')"
+    source:
+      type: string
+      description: Paths, URLs, or repos to mine for material (defaults to the current workspace)
+    slide_count:
+      type: number
+      description: "Target number of slides (default: 12-15)"
+    theme:
+      type: string
+      description: Visual theme name (from theme-factory) or brand to apply; omit to be offered choices
+start:
+  goto: [gather]
+steps:
+  - id: gather
+    title: Gather source material
+    prompt: |-
+      Research the topic "{{ .Input.topic }}" for a presentation aimed at {{ .Input.audience }}.
+      Mine the source material: {{ .Input.source }} (if empty, use the current workspace:
+      README, docs/design, commit history, architecture).
+      Extract the real story: key decisions, trade-offs, turning points, and
+      concrete numbers. Produce a structured research brief with citations to
+      the sources. Never invent metrics — mark gaps as TBD.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [gather_passed]
+  - id: outline
+    title: Design narrative and outline
+    prompt: |-
+      Using the research brief, design the deck outline for "{{ .Input.topic }}"
+      (audience: {{ .Input.audience }}, target length: {{ .Input.slide_count }} slides, default 12-15).
+      One line per slide: a takeaway headline (never a topic label) plus 3-5
+      supporting points. Arc: hook -> context/stakes -> journey/mechanism ->
+      evidence -> payoff -> call to action.
+      Delegate to the content-presentation-designer subagent when available.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [outline_passed]
+  - id: copy
+    title: Write slide copy and speaker notes
+    prompt: |-
+      Write the final text for every slide in the approved outline: headlines,
+      bullets (max ~6 per slide, ~8 words each), and speaker notes for every
+      content slide. Apply the copywriting skill (concrete, benefit-led, no
+      buzzwords) and the typography skill (curly quotes, em dashes, no double
+      spaces). Keep detail in speaker notes, not on slides.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [copy_passed]
+  - id: build
+    title: Build the .pptx deck
+    prompt: |-
+      Build the deck as a real .pptx file using the pptx skill (python-pptx,
+      16:9). Apply the theme "{{ .Input.theme }}" — if empty, offer the theme-factory
+      themes and apply the chosen one. Generate via a single regeneration-
+      friendly Python script. Add speaker notes from the copy step. Save as
+      a .pptx and report the file path.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [build_passed]
+  - id: visual_review
+    title: Render and fix visual defects
+    prompt: |-
+      Render the deck (libreoffice --headless --convert-to pdf, then inspect
+      pages as images when possible). Check every slide for text overflow,
+      overlap, contrast failures, and orphaned words. Fix in the build script
+      and re-render until clean. Also export the final PDF preview.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [visual_review_passed]
+  - id: approve
+    title: Final review
+    prompt: |-
+      Present the deck (.pptx + PDF preview paths) with a one-paragraph
+      summary of structure and emphasis for final approval.
+    check:
+      human:
+        prompt: Approve, request changes, or reject this result.
+        allowRevise: true
+        maxRevisions: 3
+    then:
+      complete:
+        summary: |-
+          Completed.
+gates:
+  - id: gather_passed
+    title: Gather source material passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Research brief covers the major decisions/milestones with source citations and no fabricated claims.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [outline]
+        - id: give_up
+          default: true
+          fail:
+            reason: gather did not pass its check
+  - id: outline_passed
+    title: Design narrative and outline passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Outline has a clear narrative arc, takeaway headlines, one idea per slide, and a closing call to action.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [copy]
+        - id: give_up
+          default: true
+          fail:
+            reason: outline did not pass its check
+  - id: copy_passed
+    title: Write slide copy and speaker notes passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Slide copy respects bullet/word limits, every content slide has speaker notes, no wall-of-text slides.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [build]
+        - id: give_up
+          default: true
+          fail:
+            reason: copy did not pass its check
+  - id: build_passed
+    title: Build the .pptx deck passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          A .pptx file exists, opens without errors, uses the chosen theme consistently, and includes speaker notes.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [visual_review]
+        - id: give_up
+          default: true
+          fail:
+            reason: build did not pass its check
+  - id: visual_review_passed
+    title: Render and fix visual defects passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Rendered deck has zero overflow/overlap/contrast defects and a PDF preview exists.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [approve]
+        - id: give_up
+          default: true
+          fail:
+            reason: visual_review did not pass its check

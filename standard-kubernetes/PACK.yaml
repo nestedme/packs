@@ -1,0 +1,64 @@
+apiVersion: nested.ai/pack/v1
+name: standard-kubernetes
+version: 0.1.1
+description: >-
+  Kubernetes capability pack for an agent: the Kubernetes MCP server plus
+  kubectl, helm, kustomize, and jq. Cluster access comes from KUBECONFIG
+  (a path or the kubeconfig text), ~/.kube/config, or in-cluster credentials.
+tags:
+  - nested
+  - standard
+  - kubernetes
+  - helm
+  - kubectl
+compat:
+  agentMin: "0.0.0"
+env:
+  - name: KUBECONFIG
+    required: false
+    description: >-
+      File path, colon-separated paths, or the kubeconfig text (YAML, JSON,
+      or base64). Text is saved to ~/.kube/config and the tools use that
+      file. Empty uses in-cluster credentials, then ~/.kube/config.
+  - name: KUBERNETES_MCP_READ_ONLY
+    required: false
+    description: >-
+      Set to true to expose only read-only Kubernetes MCP tools. kubectl and
+      helm stay installed; the skill treats the session as read-only too.
+  - name: KUBERNETES_MCP_DISABLE_DESTRUCTIVE
+    required: false
+    description: >-
+      Set to true to keep Kubernetes MCP writes but hide delete and uninstall
+      tools. Ignored when KUBERNETES_MCP_READ_ONLY is true.
+  - name: KUBERNETES_MCP_TOOLSETS
+    required: false
+    description: >-
+      Comma-separated Kubernetes MCP toolsets. Default is core,config,helm.
+      Other names (for example tekton or kiali) must exist in
+      kubernetes-mcp-server.
+setup:
+  - install-kubectl.sh
+  - install-helm.sh
+  - install-kustomize.sh
+  - install-jq.sh
+  - install-kubeconfig.sh
+  - install-kubernetes-mcp.sh
+guide:
+  - id: kubernetes
+    title: Kubernetes
+    src: kubernetes.md
+    order: 80
+contents:
+  skills:
+    - kubernetes
+  mcp:
+    - kubernetes
+  setup:
+    - install-kubectl.sh
+    - install-helm.sh
+    - install-kustomize.sh
+    - install-jq.sh
+    - install-kubeconfig.sh
+    - install-kubernetes-mcp.sh
+  guide:
+    - kubernetes.md

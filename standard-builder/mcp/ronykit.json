@@ -1,0 +1,15 @@
+{
+  "name": "io.qlub/RonyKIT",
+  "serverName": "io.qlub/RonyKIT",
+  "version": "1.0.0",
+  "transport": "stdio",
+  "runtime": {
+    "command": "ronyup",
+    "args": [
+      "mcp"
+    ]
+  },
+  "env": {},
+  "headers": {},
+  "installAuth": {}
+}

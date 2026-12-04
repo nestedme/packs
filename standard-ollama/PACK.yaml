@@ -1,0 +1,30 @@
+apiVersion: nested.ai/pack/v1
+name: standard-ollama
+version: 0.1.0
+description: >-
+  Local Ollama runtime for the agent. Installs the CLI, starts ollama serve
+  on loopback at every boot, and pulls a small default model.
+tags:
+  - nested
+  - standard
+  - ollama
+compat:
+  agentMin: "0.0.0"
+env:
+  - name: OLLAMA_HOST
+    required: false
+    description: Bind address for ollama serve (default 127.0.0.1:11434).
+  - name: OLLAMA_MODEL
+    required: false
+    description: Model to pull if missing (default smollm2:135m). Empty skips the pull.
+setup:
+  - install-ollama.sh
+services:
+  - start.sh
+contents:
+  skills:
+    - nested-ollama
+  setup:
+    - install-ollama.sh
+  services:
+    - start.sh

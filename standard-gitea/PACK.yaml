@@ -1,0 +1,26 @@
+apiVersion: nested.ai/pack/v1
+name: standard-gitea
+version: 0.1.0
+description: >-
+  Gitea MCP for an agent: installs the official gitea/gitea-mcp server
+  (pinned release, checksum-verified) and attaches it over stdio, pointed at
+  one Gitea instance. Gitea has no MCP server of its own, so this pack is how
+  a team gets Gitea MCP tools (git-providers MC-002).
+tags:
+  - nested
+  - standard
+  - gitea
+  - git
+compat:
+  agentMin: "0.0.0"
+env:
+  - name: GITEA_READONLY
+    required: false
+    description: Set to true to hide every tool that writes to Gitea.
+setup:
+  - install-gitea-mcp.sh
+contents:
+  mcp:
+    - gitea-mcp
+  setup:
+    - install-gitea-mcp.sh

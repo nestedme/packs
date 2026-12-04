@@ -1,0 +1,264 @@
+schema: 2
+name: small-task
+title: Small task
+version: 2.5.0
+description: |-
+  Use this formula when a task is small enough to implement and verify in a
+  single session: no new design documents, just implement and verify.
+input:
+  type: object
+  required: [body]
+  properties:
+    body:
+      type: string
+      description: "Task description: what has been requested and any constraints"
+state:
+  schema:
+    type: object
+    properties:
+      implement_attempts:
+        type: integer
+        minimum: 0
+      verify_and_fix_attempts:
+        type: integer
+        minimum: 0
+      open_pr_attempts:
+        type: integer
+        minimum: 0
+  initial:
+    implement_attempts: "0"
+    verify_and_fix_attempts: "0"
+    open_pr_attempts: "0"
+start:
+  goto: [implement]
+steps:
+  - id: implement
+    title: Implement
+    prompt: |-
+      Implement this task:
+
+      {{ .Input.body }}
+
+      1. Before you create, switch, or commit on any branch, record `base`,
+         the topic's branch the pull request will merge into. The branch checked
+         out now tracks it, so `git rev-parse --abbrev-ref '@{upstream}'` prints
+         `origin/<base>`. Without an upstream, use the repository's default
+         branch: `git symbolic-ref --short refs/remotes/origin/HEAD` without
+         `origin/`. Nothing has been pushed yet, so this is still the topic's
+         branch. Report the same `base` on every visit of this step.
+      2. Read skills `executing-plans` and `test-driven-development`, plus
+         any stack skill the task touches (ronykit / clean-architecture /
+         go-testing / go-modern for backend; nextjs-modern / shadcn /
+         frontend-testing for UI).
+      3. Implement only what the task describes. Do not expand scope beyond
+         it or refactor unrelated code.
+      4. Add the tests the change needs (writing-tests). Do not claim done
+         without writing them.
+      5. Commit the change on one branch of this repository: the branch the
+         task names, if it names one, else the branch checked out now. When
+         that is the repository's default branch and no branch is named,
+         commit on a new branch made from it instead, so nothing is pushed
+         to the default branch. Do not push it; the open_pr step does.
+      6. Ask via nested_request_user_input only for a blocker the task
+         description cannot resolve.
+      7. Call nested_formula_step_output with output fields `summary`,
+         `branch`: the exact name of the branch that holds this run's
+         commits (`git rev-parse --abbrev-ref HEAD` right after the commit),
+         and `base` from step 1.
+    output:
+      type: object
+      required: [summary, branch, base]
+      properties:
+        summary:
+          type: string
+        branch:
+          type: string
+          minLength: 1
+          pattern: '^[A-Za-z0-9_][A-Za-z0-9_./+-]*$'
+        base:
+          type: string
+          minLength: 1
+          pattern: '^[A-Za-z0-9_][A-Za-z0-9_./+-]*$'
+    maxVisits: 2
+    then:
+      goto: [implement_passed]
+  - id: verify_and_fix
+    title: Verify and fix
+    prompt: |-
+      Verify the implementation and fix until the project gate is green.
+
+      1. Read skills `verification-before-completion` and
+         `systematic-debugging`.
+      2. Identify the workspace verify command (RonyKIT: `make verify` from
+         backend/; fullstack UI: `make -C frontend verify` or
+         `bash frontend/verify.sh`; otherwise the repo's documented test/lint
+         gate). Run it fresh.
+      3. If it fails: diagnose, fix, re-run the same command. Repeat.
+      4. Commit every fix on `{{ .Steps.implement.Output.branch }}`, the
+         branch that holds this run's commits.
+      5. End the turn only when the gate exits 0. Call `nested_formula_step_output`
+         with `summary` (the command and a short evidence summary), `command`
+         (the exact verify command you ran), and `exit_code` (0).
+      6. If this turn is a restart after a failed gate, fix the reported
+         failures and re-run — do not re-implement from scratch.
+      7. If no gate can run (the checkout lacks the change, the task forbids
+         the needed commands, or the task is not code work), do not retry.
+         Set output field `blocked` to true, `command` to empty string, and
+         say why in `summary`.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+        command:
+          type: string
+        exit_code:
+          type: integer
+        blocked:
+          type: boolean
+    maxVisits: 8
+    then:
+      goto: [verify_and_fix_passed]
+  - id: open_pr
+    title: Open pull request
+    prompt: |-
+      Open a pull request for this work from the branch that holds this
+      run's commits: `{{ .Steps.implement.Output.branch }}` (output `branch` of the
+      implement step). Use exactly that branch below, even when another branch
+      is checked out now, and do not switch branches.
+
+      1. Confirm the branch has every commit from this formula (do not
+         include unrelated local changes).
+      2. The request merges into `{{ .Steps.implement.Output.base }}`, the topic's branch the
+         implement step recorded (output `base`) before anything was pushed. Use it
+         on every visit of this step, and do not work it out again from
+         `@{upstream}`. When `{{ .Steps.implement.Output.base }}` is the same name as
+         `{{ .Steps.implement.Output.branch }}`, the branch tracked its own pushed copy
+         (`@{upstream}` was `origin/{{ .Steps.implement.Output.branch }}`) and names no target:
+         in step 3 count against the repository's default branch instead,
+         `git fetch origin && git rev-list --count origin/HEAD..{{ .Steps.implement.Output.branch }}`,
+         and in step 5 leave `targetBranch` out, so Nested opens the request
+         into the topic's bound branch or, without one, the repository's
+         default branch.
+      3. Check that your branch has commits ahead of it:
+         `git fetch origin {{ .Steps.implement.Output.base }} && git rev-list --count origin/{{ .Steps.implement.Output.base }}..{{ .Steps.implement.Output.branch }}`.
+         If the count is 0, do not push and do not open a request: call
+         nested_formula_step_output with output fields `summary` (say that
+         the branch has no commits ahead of `{{ .Steps.implement.Output.base }}`), `branch`, and
+         `ahead` (0), then end the turn. The run stops with that summary.
+      4. Push the branch with plain `git push origin {{ .Steps.implement.Output.branch }}`.
+         Do not add `-u` or `--set-upstream`: the run's branch keeps tracking
+         the topic's branch. Nested configures the git credentials for the
+         topic's repository; do not add tokens to remote URLs.
+      5. Open the pull request (merge request on GitLab) with the
+         `nested_git_change_request` tool: action `open`, `sourceBranch`
+         `{{ .Steps.implement.Output.branch }}`, `targetBranch` `{{ .Steps.implement.Output.base }}`, `title`, `body`.
+         The call is idempotent: `existing: true` returns the open request
+         for the same branch, so do not open a second one.
+      6. If the tool is not available or answers `CONNECTOR_REQUIRED`, the
+         repository is on GitHub, and `gh auth status` succeeds (the
+         deployment's `GH_TOKEN`), open the pull request with GitHub CLI
+         instead: `gh pr create --head {{ .Steps.implement.Output.branch }} --base {{ .Steps.implement.Output.base }} --title <title> --body-file <file>`,
+         without `--base` when step 2 leaves the target out. If gh says
+         one is already open for the branch, use the URL it prints, or
+         `gh pr view {{ .Steps.implement.Output.branch }} --json url --jq .url`.
+      7. If the tool is not available or returns an error (for example
+         `GIT_UNAVAILABLE` on a topic without a git repository,
+         `CONNECTOR_REQUIRED`, or `GIT_TOKEN_SCOPE_MISSING`) and step 6
+         does not apply or fails too, call nested_request_user_input with
+         the exact error. Do not invent a pull request URL.
+      8. Call nested_formula_step_output with output fields `summary`
+         (one line), `pr` (the `changeRequest.url`, or the URL from
+         step 6), `branch` (the pushed branch), and `ahead` (the count
+         from step 3). End the turn.
+    output:
+      type: object
+      required: [summary, branch, ahead]
+      properties:
+        summary:
+          type: string
+        pr:
+          type: string
+          format: uri
+        branch:
+          type: string
+          minLength: 1
+          pattern: '^[A-Za-z0-9_][A-Za-z0-9_./+-]*$'
+        ahead:
+          type: integer
+          minimum: 0
+    maxVisits: 2
+    then:
+      goto: [open_pr_passed]
+gates:
+  - id: implement_passed
+    title: Implement passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Changes match the task description. No undocumented scope. Tests exist for the new/changed behavior.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [verify_and_fix]
+        - id: retry
+          when: state.implement_attempts < 1
+          set:
+            implement_attempts: state.implement_attempts + 1
+          goto: [implement]
+        - id: give_up
+          default: true
+          fail:
+            reason: implement did not pass its check
+  - id: verify_and_fix_passed
+    title: Verify and fix passed?
+    # Deterministic CEL check: requires a non-empty command with exit_code 0,
+    # or fails immediately when blocked is true.
+    route:
+      mode: rules
+      routes:
+        - id: blocked
+          when: "has(steps.verify_and_fix.output.blocked) && steps.verify_and_fix.output.blocked"
+          fail:
+            reason: verify_and_fix is blocked, no gate can run for this task
+        - id: pass
+          when: "has(steps.verify_and_fix.output.command) && steps.verify_and_fix.output.command != '' && has(steps.verify_and_fix.output.exit_code) && steps.verify_and_fix.output.exit_code == 0"
+          goto: [open_pr]
+        - id: retry
+          when: state.verify_and_fix_attempts < 7
+          set:
+            verify_and_fix_attempts: state.verify_and_fix_attempts + 1
+          goto: [verify_and_fix]
+        - id: give_up
+          default: true
+          fail:
+            reason: verify_and_fix did not pass its check
+  - id: open_pr_passed
+    title: Open pull request passed?
+    # Deterministic CEL check: verifies commits ahead > 0 and an https PR URL.
+    route:
+      mode: rules
+      routes:
+        - id: nothing_ahead
+          when: steps.open_pr.output.ahead == 0
+          fail:
+            reason: open_pr found no commits on the run's branch ahead of the target and opened no pull request
+        - id: pass
+          when: "has(steps.open_pr.output.pr) && steps.open_pr.output.pr.startsWith('https://')"
+          complete:
+            summary: |-
+              Completed. Pull request: {{ .Steps.open_pr.Output.pr }}
+        - id: retry
+          when: state.open_pr_attempts < 1
+          set:
+            open_pr_attempts: state.open_pr_attempts + 1
+          goto: [open_pr]
+        - id: give_up
+          default: true
+          fail:
+            reason: open_pr did not pass its check

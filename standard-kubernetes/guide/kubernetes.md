@@ -1,0 +1,3 @@
+### Kubernetes
+
+This deployment has the `kubernetes` MCP server plus `kubectl`, `helm`, `kustomize`, and `jq`. `KUBECONFIG` may be a file path or the kubeconfig text. Text is saved to `~/.kube/config` and then used. YAML kubeconfig text must keep its line breaks; a single flattened line is not valid YAML. JSON and base64 can stay on one line. When `KUBECONFIG` is empty, the CLIs use `~/.kube/config` and the MCP server uses that file or the pod service account. Open skill `kubernetes` before changing the cluster. When `KUBERNETES_MCP_READ_ONLY` is true, stay on read-only MCP tools and read-only CLI commands.

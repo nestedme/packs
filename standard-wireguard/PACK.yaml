@@ -1,0 +1,92 @@
+apiVersion: nested.ai/pack/v1
+name: standard-wireguard
+version: 0.1.1
+description: >-
+  WireGuard VPN for an agent. Installs wg, wg-quick, and wg-vpn, then connects
+  each provided .conf at boot. A tunnel can carry more than one config, and
+  each tunnel can be limited to specific destination IPs.
+tags:
+  - nested
+  - standard
+  - wireguard
+  - vpn
+  - network
+compat:
+  agentMin: "0.0.0"
+env:
+  - name: WIREGUARD_CONF
+    required: false
+    description: >-
+      First tunnel source (interface wg0 when the value is inline or base64).
+      A .conf path, a directory of .conf files, a colon-separated path list,
+      WireGuard config text, or base64 of that text. File names become
+      interface names (office.conf -> office).
+  - name: WIREGUARD_ALLOWED_IPS
+    required: false
+    description: >-
+      Destination IPs that may use the first tunnel. Comma-separated IPs or
+      CIDRs (10.10.0.0/16,192.168.1.50). For a directory or path list, use
+      name=cidrs;name2=cidrs. Empty keeps each conf's own AllowedIPs. This
+      replaces AllowedIPs, so only these destinations enter the tunnel.
+  - name: WIREGUARD_CONF_2
+    required: false
+    description: >-
+      Second tunnel source (interface wg1 when inline or base64). Same forms
+      as WIREGUARD_CONF. The tool also reads WIREGUARD_CONF_4 through
+      WIREGUARD_CONF_8 when those variables are set.
+  - name: WIREGUARD_ALLOWED_IPS_2
+    required: false
+    description: >-
+      Destination limit for WIREGUARD_CONF_2. Same syntax as
+      WIREGUARD_ALLOWED_IPS.
+  - name: WIREGUARD_CONF_3
+    required: false
+    description: >-
+      Third tunnel source (interface wg2 when inline or base64). Same forms
+      as WIREGUARD_CONF.
+  - name: WIREGUARD_ALLOWED_IPS_3
+    required: false
+    description: >-
+      Destination limit for WIREGUARD_CONF_3. Same syntax as
+      WIREGUARD_ALLOWED_IPS.
+  - name: WIREGUARD_AUTO_UP
+    required: false
+    description: >-
+      Set to false, 0, no, or off to save configs at boot without connecting.
+      The default connects every saved tunnel.
+  - name: WIREGUARD_ALLOW_DEFAULT_ROUTE
+    required: false
+    description: >-
+      Set to true to allow a full tunnel (AllowedIPs 0.0.0.0/0, ::/0, or
+      0.0.0.0/1 together with 128.0.0.0/1). Otherwise those routes are refused
+      so the agent keeps its platform network.
+  - name: WIREGUARD_APPLY_DNS
+    required: false
+    description: >-
+      Set to true to keep DNS= lines from the conf. The default drops them so
+      the tunnel does not replace the agent's resolvers.
+  - name: WIREGUARD_ALLOW_HOOKS
+    required: false
+    description: >-
+      Set to true to run PreUp, PostUp, PreDown, and PostDown from the conf.
+      The default drops those hooks.
+setup:
+  - install-wireguard.sh
+  - install-wg-vpn.sh
+services:
+  - start.sh
+guide:
+  - id: wireguard
+    title: WireGuard VPN
+    src: wireguard.md
+    order: 85
+contents:
+  skills:
+    - wireguard
+  setup:
+    - install-wireguard.sh
+    - install-wg-vpn.sh
+  services:
+    - start.sh
+  guide:
+    - wireguard.md

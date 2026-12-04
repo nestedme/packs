@@ -1,0 +1,1617 @@
+#!/bin/bash
+# wg-vpn saves WireGuard configs, limits each tunnel to specific destinations,
+# and brings those tunnels up with wg-quick.
+set -euo pipefail
+umask 077
+
+log() {
+  printf '%s\n' "wg-vpn: $*"
+}
+
+die() {
+  printf '%s\n' "wg-vpn: error: $*" >&2
+  exit 1
+}
+
+norm_fail() {
+  printf '%s\n' "wg-vpn: error: $*" >&2
+  exit 1
+}
+
+trim_edges() {
+  local s="$1"
+  s="${s//$'\r'/}"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+is_true() {
+  local v
+  v="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$v" in
+    true|1|yes|on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_false() {
+  local v
+  v="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$v" in
+    false|0|no|off) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+dns_enabled() {
+  [[ "${WG_FLAG_DNS:-}" == "1" ]] && return 0
+  is_true "${WIREGUARD_APPLY_DNS:-}"
+}
+
+hooks_enabled() {
+  [[ "${WG_FLAG_HOOKS:-}" == "1" ]] && return 0
+  is_true "${WIREGUARD_ALLOW_HOOKS:-}"
+}
+
+default_route_enabled() {
+  [[ "${WG_FLAG_DEFAULT:-}" == "1" ]] && return 0
+  is_true "${WIREGUARD_ALLOW_DEFAULT_ROUTE:-}"
+}
+
+auto_up_enabled() {
+  if is_false "${WIREGUARD_AUTO_UP:-}"; then
+    return 1
+  fi
+  return 0
+}
+
+validate_iface() {
+  [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_.:-]{0,14}$ ]]
+}
+
+state_dir() {
+  if [[ -n "${WIREGUARD_STATE_DIR:-}" ]]; then
+    printf '%s' "${WIREGUARD_STATE_DIR}"
+    return 0
+  fi
+  [[ -n "${HOME:-}" ]] || die "HOME is not set"
+  printf '%s' "${HOME}/.config/wireguard"
+}
+
+ensure_state() {
+  local dir
+  dir="$(state_dir)"
+  mkdir -p "${dir}"
+  chmod 700 "${dir}"
+  printf '%s' "${dir}"
+}
+
+split_char() {
+  local sep="$1"
+  local text="$2"
+  local IFS="${sep}"
+  local -a parts=()
+  read -ra parts <<<"${text}"
+  if ((${#parts[@]} == 0)); then
+    return 0
+  fi
+  printf '%s\n' "${parts[@]}"
+}
+
+lookup_allowed_ips() {
+  local spec="$1"
+  local name="$2"
+  local entry key value
+  spec="$(trim_edges "${spec}")"
+  if [[ -z "${spec}" ]]; then
+    return 0
+  fi
+  if [[ "${spec}" != *=* ]]; then
+    printf '%s' "${spec}"
+    return 0
+  fi
+  while IFS= read -r entry || [[ -n "${entry}" ]]; do
+    entry="$(trim_edges "${entry}")"
+    [[ -n "${entry}" ]] || continue
+    key="$(trim_edges "${entry%%=*}")"
+    value="$(trim_edges "${entry#*=}")"
+    if [[ "${key}" == "${name}" ]]; then
+      printf '%s' "${value}"
+      return 0
+    fi
+  done < <(split_char ';' "${spec}")
+  return 0
+}
+
+normalize_ipv4() {
+  local token="$1"
+  local ip prefix o1 o2 o3 o4 o
+  if [[ "${token}" == */* ]]; then
+    ip="${token%/*}"
+    prefix="${token#*/}"
+    [[ "${ip}" == */* || "${prefix}" == */* || -z "${prefix}" ]] && return 1
+  else
+    ip="${token}"
+    prefix=32
+  fi
+  [[ "${prefix}" =~ ^[0-9]+$ ]] || return 1
+  prefix=$((10#${prefix}))
+  (( prefix >= 0 && prefix <= 32 )) || return 1
+  [[ "${ip}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+  o1="${BASH_REMATCH[1]}"
+  o2="${BASH_REMATCH[2]}"
+  o3="${BASH_REMATCH[3]}"
+  o4="${BASH_REMATCH[4]}"
+  for o in "${o1}" "${o2}" "${o3}" "${o4}"; do
+    ((10#${o} <= 255)) || return 1
+  done
+  printf '%s/%s' "${ip}" "${prefix}"
+}
+
+normalize_ipv6() {
+  local token="$1"
+  local ip prefix stripped removed n groups_src g nonempty
+  local -a groups=()
+  if [[ "${token}" == */* ]]; then
+    ip="${token%/*}"
+    prefix="${token#*/}"
+    [[ "${ip}" == */* || "${prefix}" == */* || -z "${prefix}" ]] && return 1
+  else
+    ip="${token}"
+    prefix=128
+  fi
+  [[ "${prefix}" =~ ^[0-9]+$ ]] || return 1
+  prefix=$((10#${prefix}))
+  (( prefix >= 0 && prefix <= 128 )) || return 1
+  [[ "${ip}" == *:* ]] || return 1
+  [[ "${ip}" =~ ^[0-9A-Fa-f:]+$ ]] || return 1
+  [[ "${ip}" == *:::* ]] && return 1
+  stripped="${ip//::/}"
+  removed=$(( ${#ip} - ${#stripped} ))
+  (( removed % 2 == 0 )) || return 1
+  n=$(( removed / 2 ))
+  (( n <= 1 )) || return 1
+  groups_src="${ip}"
+  if (( n == 1 )); then
+    groups_src="${ip//::/:}"
+  fi
+  local IFS=':'
+  read -ra groups <<<"${groups_src}"
+  nonempty=0
+  for g in "${groups[@]+"${groups[@]}"}"; do
+    if [[ -z "${g}" ]]; then
+      continue
+    fi
+    [[ "${g}" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+    nonempty=$((nonempty + 1))
+  done
+  if (( n == 0 )); then
+    [[ "${ip}" == :* || "${ip}" == *: ]] && return 1
+    (( nonempty == 8 && ${#groups[@]} == 8 )) || return 1
+  else
+    (( nonempty <= 7 )) || return 1
+  fi
+  ip="$(printf '%s' "${ip}" | tr '[:upper:]' '[:lower:]')"
+  printf '%s/%s' "${ip}" "${prefix}"
+}
+
+normalize_one_cidr() {
+  local token="$1"
+  local out
+  if [[ "${token}" == *:* ]]; then
+    if ! out="$(normalize_ipv6 "${token}")"; then
+      printf '%s\n' "wg-vpn: error: invalid IP range: ${token}" >&2
+      return 1
+    fi
+  else
+    if ! out="$(normalize_ipv4 "${token}")"; then
+      printf '%s\n' "wg-vpn: error: invalid IP range: ${token}" >&2
+      return 1
+    fi
+  fi
+  printf '%s' "${out}"
+}
+
+normalize_cidr_list() {
+  local raw="$1"
+  local token norm
+  local -a out=()
+  raw="${raw//,/ }"
+  # Intentional word split: commas were turned into spaces.
+  for token in ${raw}; do
+    if ! norm="$(normalize_one_cidr "${token}")"; then
+      return 1
+    fi
+    out+=("${norm}")
+  done
+  if ((${#out[@]} == 0)); then
+    printf '%s\n' "wg-vpn: error: allowed IP list is empty" >&2
+    return 1
+  fi
+  local IFS=','
+  printf '%s' "${out[*]}"
+}
+
+contains_default_route() {
+  local list="$1"
+  local token low=0 high=0
+  list="${list//,/ }"
+  for token in ${list}; do
+    case "${token}" in
+      0.0.0.0/0|::/0) return 0 ;;
+      0.0.0.0/1) low=1 ;;
+      128.0.0.0/1) high=1 ;;
+    esac
+  done
+  if (( low == 1 && high == 1 )); then
+    return 0
+  fi
+  return 1
+}
+
+_wg_join_lines() {
+  local first=1
+  local arg
+  for arg in "$@"; do
+    if [[ "${first}" -eq 1 ]]; then
+      printf '%s' "${arg}"
+      first=0
+    else
+      printf '\n%s' "${arg}"
+    fi
+  done
+}
+
+# Appends to all_allowed from normalize_conf via dynamic scope.
+_wg_note_allowed() {
+  local value="$1"
+  local norm
+  if ! norm="$(normalize_cidr_list "${value}")"; then
+    exit 1
+  fi
+  if [[ -z "${all_allowed}" ]]; then
+    all_allowed="${norm}"
+  else
+    all_allowed="${all_allowed},${norm}"
+  fi
+}
+
+# Uses normalize_conf locals: section, buf, apply_dns, allow_hooks,
+# allowed_override, iface_body, peers_body, iface_seen, peer_seen,
+# has_private, has_address, all_allowed.
+_wg_flush_section() {
+  [[ -n "${section}" ]] || return 0
+  local -a kept=()
+  local line key value lower
+  local has_public=0
+  local has_allowed=0
+  local saw_allowed_override=0
+
+  if ((${#buf[@]} > 0)); then
+    for line in "${buf[@]}"; do
+      if [[ "${line}" != *=* ]]; then
+        norm_fail "invalid config line: ${line}"
+      fi
+      key="$(trim_edges "${line%%=*}")"
+      value="$(trim_edges "${line#*=}")"
+      case "${key}" in
+        DNS)
+          if [[ "${section}" == "Interface" && "${apply_dns}" != "1" ]]; then
+            continue
+          fi
+          ;;
+        PreUp|PostUp|PreDown|PostDown)
+          if [[ "${allow_hooks}" != "1" ]]; then
+            continue
+          fi
+          ;;
+        SaveConfig)
+          continue
+          ;;
+        Table)
+          lower="$(printf '%s' "${value}" | tr '[:upper:]' '[:lower:]')"
+          if [[ -n "${allowed_override}" && "${lower}" == "off" ]]; then
+            continue
+          fi
+          ;;
+        AllowedIPs)
+          if [[ -z "${value}" ]]; then
+            norm_fail "AllowedIPs is empty"
+          fi
+          if [[ -n "${allowed_override}" ]]; then
+            if [[ "${saw_allowed_override}" -eq 0 ]]; then
+              kept+=("AllowedIPs = ${allowed_override}")
+              saw_allowed_override=1
+              _wg_note_allowed "${allowed_override}"
+            fi
+            has_allowed=1
+            continue
+          fi
+          has_allowed=1
+          _wg_note_allowed "${value}"
+          ;;
+        PrivateKey)
+          if [[ "${section}" == "Interface" ]]; then
+            [[ -n "${value}" ]] || norm_fail "Interface.PrivateKey is empty"
+            has_private=1
+          fi
+          ;;
+        Address)
+          if [[ "${section}" == "Interface" ]]; then
+            [[ -n "${value}" ]] || norm_fail "Interface.Address is empty"
+            has_address=1
+          fi
+          ;;
+        PublicKey)
+          if [[ "${section}" == "Peer" ]]; then
+            [[ -n "${value}" ]] || norm_fail "a [Peer] section has an empty PublicKey"
+            has_public=1
+          fi
+          ;;
+      esac
+      kept+=("${line}")
+    done
+  fi
+
+  if [[ "${section}" == "Peer" && -n "${allowed_override}" && "${saw_allowed_override}" -eq 0 ]]; then
+    kept+=("AllowedIPs = ${allowed_override}")
+    _wg_note_allowed "${allowed_override}"
+    has_allowed=1
+  fi
+
+  if [[ "${section}" == "Interface" ]]; then
+    iface_seen=$((iface_seen + 1))
+    if [[ "${iface_seen}" -gt 1 ]]; then
+      norm_fail "config has more than one [Interface] section"
+    fi
+    if ((${#kept[@]} == 0)); then
+      iface_body=""
+    else
+      iface_body="$(_wg_join_lines "${kept[@]}")"
+    fi
+  elif [[ "${section}" == "Peer" ]]; then
+    peer_seen=$((peer_seen + 1))
+    if [[ "${has_public}" -ne 1 ]]; then
+      norm_fail "a [Peer] section is missing PublicKey"
+    fi
+    if [[ "${has_allowed}" -ne 1 ]]; then
+      norm_fail "a [Peer] section is missing AllowedIPs. Set them in the conf or pass a route limit."
+    fi
+    local peer_body
+    peer_body="$(_wg_join_lines "${kept[@]}")"
+    if [[ -n "${peers_body}" ]]; then
+      peers_body="${peers_body}"$'\n\n'"[Peer]"$'\n'"${peer_body}"
+    else
+      peers_body="[Peer]"$'\n'"${peer_body}"
+    fi
+  fi
+  buf=()
+}
+
+normalize_conf() {
+  local apply_dns="$1"
+  local allow_hooks="$2"
+  local allow_default="$3"
+  local allowed_override="$4"
+  local section=""
+  local -a buf=()
+  local iface_body=""
+  local peers_body=""
+  local iface_seen=0
+  local peer_seen=0
+  local has_private=0
+  local has_address=0
+  local all_allowed=""
+  local line trimmed first=1
+
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    if [[ "${first}" -eq 1 ]]; then
+      line="${line#$'\ufeff'}"
+      first=0
+    fi
+    line="${line//$'\r'/}"
+    trimmed="$(trim_edges "${line}")"
+    [[ -z "${trimmed}" ]] && continue
+    [[ "${trimmed}" == \#* ]] && continue
+    if [[ "${trimmed}" == \[*\] ]]; then
+      _wg_flush_section
+      section="${trimmed:1:${#trimmed}-2}"
+      case "${section}" in
+        Interface|Peer) ;;
+        *) norm_fail "unsupported section [${section}]" ;;
+      esac
+      continue
+    fi
+    if [[ -z "${section}" ]]; then
+      norm_fail "line is outside a section: ${trimmed}"
+    fi
+    buf+=("${trimmed}")
+  done
+
+  _wg_flush_section
+
+  if [[ "${iface_seen}" -ne 1 ]]; then
+    norm_fail "config is missing [Interface]"
+  fi
+  if [[ "${has_private}" -ne 1 ]]; then
+    norm_fail "config is missing Interface.PrivateKey"
+  fi
+  if [[ "${has_address}" -ne 1 ]]; then
+    norm_fail "config is missing Interface.Address"
+  fi
+  if [[ "${peer_seen}" -lt 1 ]]; then
+    norm_fail "config is missing [Peer]"
+  fi
+  if [[ "${allow_default}" != "1" ]] && contains_default_route "${all_allowed}"; then
+    norm_fail "refusing full-tunnel routes (0.0.0.0/0, ::/0, or 0.0.0.0/1 together with 128.0.0.0/1). Set a route limit, or set WIREGUARD_ALLOW_DEFAULT_ROUTE=true."
+  fi
+  printf '[Interface]\n%s\n\n%s\n' "${iface_body}" "${peers_body}"
+}
+
+conf_has_interface() {
+  [[ "$1" == *"[Interface]"* ]]
+}
+
+is_path_segment() {
+  local part="$1"
+  local home_prefix='~'
+  [[ -n "${part}" ]] || return 1
+  case "${part}" in
+    *$'\n'*|*' '*|*$'\t'*) return 1 ;;
+  esac
+  # Base64 uses '+' and '='. Reject them so a one-line config is not treated as a path.
+  [[ "${part}" == *"+"* || "${part}" == *"="* ]] && return 1
+  if [[ "${part}" == "${home_prefix}" || "${part}" == "${home_prefix}/"* ]]; then
+    return 0
+  fi
+  case "${part}" in
+    /*|./*|../*)
+      # A long missing path with no .conf suffix is base64 that starts with '/'.
+      if [[ ! -e "${part}" && ${#part} -gt 128 && "${part}" != *.conf ]]; then
+        return 1
+      fi
+      return 0
+      ;;
+  esac
+  [[ "${part}" == *.conf ]] || return 1
+  return 0
+}
+
+is_path_list() {
+  local value="$1"
+  local part
+  [[ "${value}" == *$'\n'* ]] && return 1
+  [[ -n "${value}" ]] || return 1
+  while IFS= read -r part || [[ -n "${part}" ]]; do
+    is_path_segment "${part}" || return 1
+  done < <(split_char ':' "${value}")
+  return 0
+}
+
+try_b64() {
+  local raw out
+  raw="$(printf '%s' "$1" | tr -d '[:space:]')"
+  [[ -n "${raw}" ]] || return 1
+  if out="$(printf '%s' "${raw}" | base64 -d 2>/dev/null)"; then
+    [[ -n "${out}" ]] || return 1
+    printf '%s' "${out}"
+    return 0
+  fi
+  if out="$(printf '%s' "${raw}" | base64 -D 2>/dev/null)"; then
+    [[ -n "${out}" ]] || return 1
+    printf '%s' "${out}"
+    return 0
+  fi
+  return 1
+}
+
+expand_path() {
+  local path="$1"
+  local home_prefix='~'
+  if [[ "${path}" == "${home_prefix}" ]]; then
+    printf '%s' "${HOME}"
+    return 0
+  fi
+  if [[ "${path}" == "${home_prefix}/"* ]]; then
+    printf '%s' "${HOME}/${path:2}"
+    return 0
+  fi
+  printf '%s' "${path}"
+}
+
+iface_from_path() {
+  local base
+  base="$(basename "$1")"
+  if [[ "${base}" != *.conf ]]; then
+    printf '%s\n' "wg-vpn: error: config file must end in .conf: ${base}" >&2
+    return 1
+  fi
+  base="${base%.conf}"
+  if ! validate_iface "${base}"; then
+    printf '%s\n' "wg-vpn: error: invalid interface name '${base}' from ${base}.conf. Use a letter first and at most 15 characters (for example office.conf)." >&2
+    return 1
+  fi
+  printf '%s' "${base}"
+}
+
+import_body() {
+  local raw="$1"
+  local name="$2"
+  local ips_spec="$3"
+  local stage="$4"
+  local mode="${5:-spec}"
+  local spec="" allowed="" body
+  local apply_dns=0 allow_hooks=0 allow_default=0
+
+  if ! validate_iface "${name}"; then
+    die "invalid interface name: ${name}"
+  fi
+  if [[ -e "${stage}/${name}.conf" ]]; then
+    die "duplicate WireGuard interface name: ${name}"
+  fi
+
+  if [[ "${mode}" == "list" ]]; then
+    spec="$(trim_edges "${ips_spec}")"
+  else
+    spec="$(lookup_allowed_ips "${ips_spec}" "${name}")"
+  fi
+  if [[ -n "${spec}" ]]; then
+    if ! allowed="$(normalize_cidr_list "${spec}")"; then
+      die "invalid allowed IP ranges for ${name}"
+    fi
+  fi
+  if dns_enabled; then
+    apply_dns=1
+  fi
+  if hooks_enabled; then
+    allow_hooks=1
+  fi
+  if default_route_enabled; then
+    allow_default=1
+  fi
+  if ! body="$(normalize_conf "${apply_dns}" "${allow_hooks}" "${allow_default}" "${allowed}" <<<"${raw}")"; then
+    die "invalid WireGuard config for ${name}"
+  fi
+  printf '%s\n' "${body}" >"${stage}/${name}.conf"
+  chmod 600 "${stage}/${name}.conf"
+  if [[ -n "${allowed}" ]]; then
+    printf '%s\n' "${allowed}" >"${stage}/${name}.allowed-ips"
+    chmod 600 "${stage}/${name}.allowed-ips"
+  fi
+}
+
+import_paths() {
+  local value="$1"
+  local ips_spec="$2"
+  local stage="$3"
+  local part path name f sorted
+  local -a files=()
+
+  while IFS= read -r part || [[ -n "${part}" ]]; do
+    [[ -n "${part}" ]] || die "empty path in WireGuard config list"
+    path="$(expand_path "${part}")"
+    if [[ -d "${path}" ]]; then
+      shopt -s nullglob
+      files=("${path}"/*.conf)
+      shopt -u nullglob
+      if ((${#files[@]} == 0)); then
+        die "no .conf files in ${path}"
+      fi
+      sorted="$(printf '%s\n' "${files[@]}" | LC_ALL=C sort)"
+      while IFS= read -r f || [[ -n "${f}" ]]; do
+        [[ -n "${f}" ]] || continue
+        if ! name="$(iface_from_path "${f}")"; then
+          exit 1
+        fi
+        import_body "$(cat "${f}")" "${name}" "${ips_spec}" "${stage}" spec
+      done <<<"${sorted}"
+    elif [[ -f "${path}" ]]; then
+      if ! name="$(iface_from_path "${path}")"; then
+        exit 1
+      fi
+      import_body "$(cat "${path}")" "${name}" "${ips_spec}" "${stage}" spec
+    else
+      die "WireGuard config path not found: ${path}"
+    fi
+  done < <(split_char ':' "${value}")
+}
+
+import_slot() {
+  local value="$1"
+  local ips_spec="$2"
+  local default_name="$3"
+  local stage="$4"
+  local decoded=""
+
+  value="$(trim_edges "${value}")"
+  [[ -z "${value}" ]] && return 0
+  if conf_has_interface "${value}"; then
+    if [[ "${value}" != *$'\n'* ]]; then
+      die "WireGuard config text has no line breaks. Paste it as multiple lines, or set the variable to base64 of the config."
+    fi
+    import_body "${value}" "${default_name}" "${ips_spec}" "${stage}" spec
+    return 0
+  fi
+  if is_path_list "${value}"; then
+    import_paths "${value}" "${ips_spec}" "${stage}"
+    return 0
+  fi
+  if decoded="$(try_b64 "${value}")" && conf_has_interface "${decoded}"; then
+    if [[ "${decoded}" != *$'\n'* ]]; then
+      die "decoded WireGuard config has no line breaks"
+    fi
+    import_body "${decoded}" "${default_name}" "${ips_spec}" "${stage}" spec
+    return 0
+  fi
+  die "WireGuard config is not a .conf path, a directory, a colon-separated path list, config text, or base64 config text"
+}
+
+list_conf_names() {
+  local dir="$1"
+  local -a files=()
+  local f
+  shopt -s nullglob
+  files=("${dir}"/*.conf)
+  shopt -u nullglob
+  if ((${#files[@]} == 0)); then
+    return 0
+  fi
+  for f in "${files[@]}"; do
+    basename "${f}" .conf
+  done | LC_ALL=C sort
+}
+
+names_to_remove() {
+  local -a keep=()
+  local old found n
+  for n in "$@"; do
+    keep+=("${n}")
+  done
+  while IFS= read -r old || [[ -n "${old}" ]]; do
+    [[ -n "${old}" ]] || continue
+    found=0
+    if ((${#keep[@]} > 0)); then
+      for n in "${keep[@]}"; do
+        if [[ "${n}" == "${old}" ]]; then
+          found=1
+          break
+        fi
+      done
+    fi
+    if [[ "${found}" -eq 0 ]]; then
+      printf '%s\n' "${old}"
+    fi
+  done
+}
+
+read_lines() {
+  local file="$1"
+  local line
+  [[ -f "${file}" ]] || return 0
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="$(trim_edges "${line}")"
+    [[ -n "${line}" ]] || continue
+    printf '%s\n' "${line}"
+  done <"${file}"
+}
+
+write_lines() {
+  local file="$1"
+  shift
+  local name
+  : >"${file}"
+  for name in "$@"; do
+    printf '%s\n' "${name}" >>"${file}"
+  done
+  chmod 600 "${file}"
+}
+
+remove_managed_name() {
+  local state="$1"
+  local drop="$2"
+  local file="${state}/managed.list"
+  local -a keep=()
+  local line
+  [[ -f "${file}" ]] || return 0
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="$(trim_edges "${line}")"
+    [[ -n "${line}" ]] || continue
+    [[ "${line}" == "${drop}" ]] && continue
+    keep+=("${line}")
+  done <"${file}"
+  if ((${#keep[@]} == 0)); then
+    : >"${file}"
+    chmod 600 "${file}"
+    return 0
+  fi
+  write_lines "${file}" "${keep[@]}"
+}
+
+run_privileged() {
+  if [[ "$(id -u)" -eq 0 ]]; then
+    "$@"
+    return
+  fi
+  if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+    sudo -n "$@"
+    return
+  fi
+  die "root or passwordless sudo is required to configure WireGuard"
+}
+
+modprobe_wireguard() {
+  if [[ "$(id -u)" -eq 0 ]]; then
+    modprobe wireguard >/dev/null 2>&1 || return 1
+  elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+    sudo -n modprobe wireguard >/dev/null 2>&1 || return 1
+  else
+    return 1
+  fi
+  [[ -d /sys/module/wireguard ]]
+}
+
+detect_backend() {
+  if [[ -n "${WG_BACKEND:-}" ]]; then
+    return 0
+  fi
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    WG_BACKEND=kernel
+    return 0
+  fi
+  if [[ -d /sys/module/wireguard ]]; then
+    WG_BACKEND=kernel
+    return 0
+  fi
+  if modprobe_wireguard; then
+    WG_BACKEND=kernel
+    return 0
+  fi
+  if command -v wireguard-go >/dev/null 2>&1; then
+    if [[ ! -e /dev/net/tun ]] && [[ -r /proc/misc ]] && grep -qw tun /proc/misc 2>/dev/null; then
+      run_privileged mkdir -p /dev/net 2>/dev/null || true
+      run_privileged mknod /dev/net/tun c 10 200 2>/dev/null || true
+      run_privileged chmod 0666 /dev/net/tun 2>/dev/null || true
+    fi
+    if [[ ! -e /dev/net/tun ]]; then
+      printf '%s\n' "wg-vpn: error: wireguard-go needs /dev/net/tun. Run the agent as a Sysbox system container or add the tun device." >&2
+      return 1
+    fi
+    WG_BACKEND=userspace
+    return 0
+  fi
+  printf '%s\n' "wg-vpn: error: the WireGuard kernel module is unavailable and wireguard-go is not installed." >&2
+  return 1
+}
+
+run_wg_quick() {
+  if [[ "${WG_VPN_DRY_RUN:-}" == "1" ]]; then
+    log "dry-run wg-quick $*"
+    return 0
+  fi
+  if ! detect_backend; then
+    return 1
+  fi
+  if [[ "${WG_BACKEND}" == "userspace" ]]; then
+    run_privileged env WG_QUICK_USERSPACE_IMPLEMENTATION=wireguard-go wg-quick "$@"
+    return
+  fi
+  run_privileged wg-quick "$@"
+}
+
+iface_active() {
+  local name="$1"
+  if [[ "${WG_VPN_DRY_RUN:-}" == "1" ]]; then
+    return 1
+  fi
+  if command -v ip >/dev/null 2>&1; then
+    ip link show "${name}" >/dev/null 2>&1
+    return
+  fi
+  if command -v wg >/dev/null 2>&1; then
+    wg show "${name}" >/dev/null 2>&1
+    return
+  fi
+  return 1
+}
+
+bring_down() {
+  local conf="$1"
+  if ! run_wg_quick down "${conf}"; then
+    return 1
+  fi
+  return 0
+}
+
+bring_up() {
+  local conf="$1"
+  local name
+  name="$(basename "${conf}" .conf)"
+  if iface_active "${name}"; then
+    if ! bring_down "${conf}"; then
+      log "warning: failed to stop ${name} before restart"
+    fi
+  fi
+  if ! run_wg_quick up "${conf}"; then
+    log "failed to bring up ${name}. WireGuard needs CAP_NET_ADMIN (a Sysbox system container or a privileged container). Userspace wireguard-go also needs /dev/net/tun."
+    return 1
+  fi
+  log "up ${name}"
+  return 0
+}
+
+install_stage() {
+  local stage="$1"
+  local state="$2"
+  local name
+  while IFS= read -r name || [[ -n "${name}" ]]; do
+    [[ -n "${name}" ]] || continue
+    install -m 600 "${stage}/${name}.conf" "${state}/${name}.conf"
+    if [[ -f "${stage}/${name}.allowed-ips" ]]; then
+      install -m 600 "${stage}/${name}.allowed-ips" "${state}/${name}.allowed-ips"
+    else
+      rm -f "${state}/${name}.allowed-ips"
+    fi
+  done < <(list_conf_names "${stage}")
+}
+
+stop_one() {
+  local state="$1"
+  local name="$2"
+  local forget="$3"
+  local conf="${state}/${name}.conf"
+  if iface_active "${name}"; then
+    if [[ -f "${conf}" ]]; then
+      if ! bring_down "${conf}"; then
+        log "failed to bring down ${name}"
+        return 1
+      fi
+    elif ! run_privileged ip link delete dev "${name}"; then
+      log "failed to delete interface ${name}"
+      return 1
+    fi
+  fi
+  if [[ "${forget}" -eq 1 ]]; then
+    rm -f "${conf}" "${state}/${name}.allowed-ips"
+    remove_managed_name "${state}" "${name}"
+  fi
+  log "down ${name}"
+  return 0
+}
+
+slot_value() {
+  local n="$1"
+  local var
+  if [[ "${n}" -eq 1 ]]; then
+    printf '%s' "${WIREGUARD_CONF:-}"
+    return 0
+  fi
+  var="WIREGUARD_CONF_${n}"
+  printf '%s' "${!var:-}"
+}
+
+slot_limit() {
+  local n="$1"
+  local var
+  if [[ "${n}" -eq 1 ]]; then
+    printf '%s' "${WIREGUARD_ALLOWED_IPS:-}"
+    return 0
+  fi
+  var="WIREGUARD_ALLOWED_IPS_${n}"
+  printf '%s' "${!var:-}"
+}
+
+cmd_sync() {
+  local stage state new_names old_managed removals name val
+  local -a new_arr=()
+  local failed=0
+  local n any=0
+
+  for n in 1 2 3 4 5 6 7 8; do
+    val="$(trim_edges "$(slot_value "${n}")")"
+    if [[ -n "${val}" ]]; then
+      any=1
+      break
+    fi
+  done
+  if [[ "${any}" -eq 0 && ! -d "$(state_dir)" ]]; then
+    return 0
+  fi
+
+  state="$(ensure_state)"
+  stage="$(mktemp -d)"
+  chmod 700 "${stage}"
+  WG_STAGE="${stage}"
+  trap '[[ -n "${WG_STAGE:-}" ]] && rm -rf "${WG_STAGE}"' EXIT
+
+  for n in 1 2 3 4 5 6 7 8; do
+    import_slot "$(slot_value "${n}")" "$(slot_limit "${n}")" "wg$((n - 1))" "${stage}"
+  done
+
+  new_names="$(list_conf_names "${stage}")"
+  while IFS= read -r name || [[ -n "${name}" ]]; do
+    [[ -n "${name}" ]] || continue
+    new_arr+=("${name}")
+  done <<<"${new_names}"
+
+  old_managed="$(read_lines "${state}/managed.list" || true)"
+  if ((${#new_arr[@]} == 0)); then
+    removals="$(printf '%s\n' "${old_managed}" | names_to_remove)"
+  else
+    removals="$(printf '%s\n' "${old_managed}" | names_to_remove "${new_arr[@]}")"
+  fi
+  while IFS= read -r name || [[ -n "${name}" ]]; do
+    [[ -n "${name}" ]] || continue
+    if ! stop_one "${state}" "${name}" 1; then
+      failed=1
+    fi
+  done <<<"${removals}"
+
+  install_stage "${stage}" "${state}"
+  if ((${#new_arr[@]} == 0)); then
+    write_lines "${state}/managed.list"
+  else
+    write_lines "${state}/managed.list" "${new_arr[@]}"
+  fi
+
+  rm -rf "${stage}"
+  WG_STAGE=""
+
+  if ! auto_up_enabled; then
+    log "auto-up is off; configs are saved in ${state}. Run wg-vpn up --all to connect."
+    trap - EXIT
+    if [[ "${failed}" -ne 0 ]]; then
+      return 1
+    fi
+    return 0
+  fi
+
+  while IFS= read -r name || [[ -n "${name}" ]]; do
+    [[ -n "${name}" ]] || continue
+    if ! bring_up "${state}/${name}.conf"; then
+      failed=1
+    fi
+  done < <(list_conf_names "${state}")
+
+  trap - EXIT
+  if [[ "${failed}" -ne 0 ]]; then
+    return 1
+  fi
+  return 0
+}
+
+cmd_up() {
+  local name="" allowed="" source="" all=0
+  local raw name_final stage state
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --name)
+        [[ $# -ge 2 ]] || die "usage: wg-vpn up --name NAME"
+        name="$2"
+        shift 2
+        ;;
+      --allowed-ips)
+        [[ $# -ge 2 ]] || die "usage: wg-vpn up --allowed-ips CIDRS"
+        allowed="$2"
+        shift 2
+        ;;
+      --allow-default-route)
+        WG_FLAG_DEFAULT=1
+        shift
+        ;;
+      --dns)
+        WG_FLAG_DNS=1
+        shift
+        ;;
+      --hooks)
+        WG_FLAG_HOOKS=1
+        shift
+        ;;
+      --all)
+        all=1
+        shift
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        die "unknown flag: $1"
+        ;;
+      *)
+        [[ -z "${source}" ]] || die "unexpected argument: $1"
+        source="$1"
+        shift
+        ;;
+    esac
+  done
+  if [[ "${all}" -eq 1 ]]; then
+    state="$(ensure_state)"
+    local up_name failed=0
+    while IFS= read -r up_name || [[ -n "${up_name}" ]]; do
+      [[ -n "${up_name}" ]] || continue
+      if ! bring_up "${state}/${up_name}.conf"; then
+        failed=1
+      fi
+    done < <(list_conf_names "${state}")
+    [[ "${failed}" -eq 0 ]]
+    return
+  fi
+  [[ -n "${source}" ]] || die "usage: wg-vpn up [--name NAME] [--allowed-ips CIDRS] <file|->"
+  if [[ "${source}" == "-" ]]; then
+    raw="$(cat)"
+    [[ -n "${name}" ]] || die "wg-vpn up from stdin needs --name"
+    name_final="${name}"
+  else
+    [[ -f "${source}" ]] || die "config file not found: ${source}"
+    raw="$(cat "${source}")"
+    if [[ -n "${name}" ]]; then
+      name_final="${name}"
+    elif ! name_final="$(iface_from_path "${source}")"; then
+      exit 1
+    fi
+  fi
+  stage="$(mktemp -d)"
+  chmod 700 "${stage}"
+  import_body "${raw}" "${name_final}" "${allowed}" "${stage}" list
+  state="$(ensure_state)"
+  install -m 600 "${stage}/${name_final}.conf" "${state}/${name_final}.conf"
+  if [[ -f "${stage}/${name_final}.allowed-ips" ]]; then
+    install -m 600 "${stage}/${name_final}.allowed-ips" "${state}/${name_final}.allowed-ips"
+  else
+    rm -f "${state}/${name_final}.allowed-ips"
+  fi
+  rm -rf "${stage}"
+  bring_up "${state}/${name_final}.conf"
+}
+
+cmd_down() {
+  local name="" forget=0 all=0
+  local state n
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --forget)
+        forget=1
+        shift
+        ;;
+      --all)
+        all=1
+        shift
+        ;;
+      -*)
+        die "unknown flag: $1"
+        ;;
+      *)
+        [[ -z "${name}" ]] || die "unexpected argument: $1"
+        name="$1"
+        shift
+        ;;
+    esac
+  done
+  state="$(state_dir)"
+  if [[ "${all}" -eq 1 ]]; then
+    while IFS= read -r n || [[ -n "${n}" ]]; do
+      [[ -n "${n}" ]] || continue
+      stop_one "${state}" "${n}" "${forget}"
+    done < <(list_conf_names "${state}")
+    if [[ "${forget}" -eq 1 ]]; then
+      rm -f "${state}/managed.list"
+    fi
+    return 0
+  fi
+  [[ -n "${name}" ]] || die "usage: wg-vpn down NAME [--forget]"
+  if ! validate_iface "${name}"; then
+    die "invalid interface name: ${name}"
+  fi
+  stop_one "${state}" "${name}" "${forget}"
+}
+
+cmd_status() {
+  local state f name extra managed active
+  state="$(state_dir)"
+  printf 'state: %s\n' "${state}"
+  if [[ -d "${state}" ]]; then
+    shopt -s nullglob
+    for f in "${state}"/*.conf; do
+      name="$(basename "${f}" .conf)"
+      if [[ -f "${state}/${name}.allowed-ips" ]]; then
+        extra="allowed-ips=$(cat "${state}/${name}.allowed-ips")"
+      else
+        extra="allowed-ips=(from conf)"
+      fi
+      managed="imported"
+      if [[ -f "${state}/managed.list" ]] && grep -Fxq "${name}" "${state}/managed.list"; then
+        managed="env"
+      fi
+      if iface_active "${name}"; then
+        active="up"
+      else
+        active="down"
+      fi
+      printf '%s  %s  %s  %s\n' "${name}" "${active}" "${managed}" "${extra}"
+    done
+    shopt -u nullglob
+  fi
+  if command -v wg >/dev/null 2>&1; then
+    printf '\n'
+    wg show 2>/dev/null || true
+  fi
+}
+
+cmd_routes() {
+  local names name found=0
+  if ! command -v ip >/dev/null 2>&1; then
+    die "iproute2 is required to list tunnel routes"
+  fi
+  if ! command -v wg >/dev/null 2>&1; then
+    die "wg is not installed"
+  fi
+  names="$(wg show interfaces 2>/dev/null || true)"
+  for name in ${names}; do
+    found=1
+    printf '# %s\n' "${name}"
+    ip -4 route show dev "${name}" 2>/dev/null || true
+    ip -6 route show dev "${name}" 2>/dev/null || true
+  done
+  if [[ "${found}" -eq 0 ]]; then
+    printf 'no active WireGuard interfaces\n'
+  fi
+}
+
+redact_conf() {
+  sed -E 's/^([[:space:]]*(PrivateKey|PresharedKey)[[:space:]]*=).*/\1 <redacted>/'
+}
+
+cmd_show() {
+  local name="${1:-}"
+  local state conf
+  [[ -n "${name}" ]] || die "usage: wg-vpn show NAME"
+  if ! validate_iface "${name}"; then
+    die "invalid interface name: ${name}"
+  fi
+  state="$(state_dir)"
+  conf="${state}/${name}.conf"
+  [[ -f "${conf}" ]] || die "no saved WireGuard config named ${name}"
+  if [[ -f "${state}/${name}.allowed-ips" ]]; then
+    printf 'route limit: %s\n' "$(cat "${state}/${name}.allowed-ips")" >&2
+  fi
+  redact_conf <"${conf}"
+}
+
+usage() {
+  cat <<'EOF'
+wg-vpn connect WireGuard tunnels and limit which destinations use each one.
+
+  wg-vpn sync
+  wg-vpn status
+  wg-vpn routes
+  wg-vpn show NAME
+  wg-vpn up [--name NAME] [--allowed-ips CIDRS] [--allow-default-route] [--dns] [--hooks] <file|->
+  wg-vpn up --all
+  wg-vpn down NAME [--forget]
+  wg-vpn down --all [--forget]
+
+A route limit replaces AllowedIPs on every peer. Only those destinations enter
+that tunnel. Full-tunnel routes stay refused until --allow-default-route or
+WIREGUARD_ALLOW_DEFAULT_ROUTE=true.
+EOF
+}
+
+sample_conf() {
+  cat <<'EOF'
+[Interface]
+PrivateKey = abc+def/123=
+Address = 10.8.0.2/32
+DNS = 1.1.1.1
+PostUp = echo hello
+Table = off
+
+[Peer]
+PublicKey = xyz+public/key=
+AllowedIPs = 0.0.0.0/0
+Endpoint = vpn.example.com:51820
+PersistentKeepalive = 25
+EOF
+}
+
+file_mode() {
+  local mode
+  # GNU stat prints a filesystem report on stdout for `stat -f` and then fails.
+  # Try the GNU format first so that report cannot leak into the mode string.
+  if mode="$(stat -c '%a' "$1" 2>/dev/null)"; then
+    printf '%s' "${mode}"
+    return 0
+  fi
+  stat -f '%OLp' "$1"
+}
+
+cmd_self_test() {
+  local pass=0
+  unset WIREGUARD_CONF WIREGUARD_ALLOWED_IPS WIREGUARD_APPLY_DNS || true
+  unset WIREGUARD_ALLOW_HOOKS WIREGUARD_ALLOW_DEFAULT_ROUTE WIREGUARD_AUTO_UP || true
+  unset WG_FLAG_DNS WG_FLAG_HOOKS WG_FLAG_DEFAULT WG_VPN_DRY_RUN || true
+  local n
+  for n in 2 3 4 5 6 7 8; do
+    unset "WIREGUARD_CONF_${n}" "WIREGUARD_ALLOWED_IPS_${n}" || true
+  done
+
+  run_test() {
+    local title="$1"
+    shift
+    if "$@"; then
+      pass=$((pass + 1))
+      printf 'ok  %s\n' "${title}"
+    else
+      printf 'FAIL %s\n' "${title}" >&2
+      exit 1
+    fi
+  }
+
+  test_cidr() {
+    local out
+    out="$(normalize_cidr_list "10.0.0.0/8, 192.168.1.10")" || return 1
+    [[ "${out}" == "10.0.0.0/8,192.168.1.10/32" ]]
+  }
+
+  test_bad_cidr() {
+    if normalize_cidr_list "10.0.0.256/24" >/dev/null 2>&1; then
+      return 1
+    fi
+    return 0
+  }
+
+  test_ipv6() {
+    local out
+    out="$(normalize_cidr_list "::1, 2001:DB8::/32")" || return 1
+    [[ "${out}" == "::1/128,2001:db8::/32" ]]
+  }
+
+  test_default_pair() {
+    contains_default_route "10.0.0.0/8,0.0.0.0/1,128.0.0.0/1"
+  }
+
+  test_not_default() {
+    if contains_default_route "10.8.0.0/24,192.168.1.10/32"; then
+      return 1
+    fi
+    return 0
+  }
+
+  test_lookup() {
+    local spec="office=10.8.0.0/24,10.8.1.0/24; home=192.168.50.0/24"
+    local office home other plain
+    office="$(lookup_allowed_ips "${spec}" office)"
+    home="$(lookup_allowed_ips "${spec}" home)"
+    other="$(lookup_allowed_ips "${spec}" other)"
+    plain="$(lookup_allowed_ips "10.1.0.0/16" office)"
+    [[ "${office}" == "10.8.0.0/24,10.8.1.0/24" ]] || return 1
+    [[ "${home}" == "192.168.50.0/24" ]] || return 1
+    [[ -z "${other}" ]] || return 1
+    [[ "${plain}" == "10.1.0.0/16" ]]
+  }
+
+  test_iface() {
+    validate_iface "wg0" || return 1
+    validate_iface "office" || return 1
+    if validate_iface "0wg"; then
+      return 1
+    fi
+    if validate_iface "this-name-is-too-long"; then
+      return 1
+    fi
+    return 0
+  }
+
+  test_normalize_override() {
+    local raw out want
+    raw="$(cat <<'EOF'
+[Interface]
+PrivateKey = abc+def/123=
+Address = 10.8.0.2/32
+DNS = 1.1.1.1
+PostUp = echo hello
+Table = off
+SaveConfig = true
+
+[Peer]
+PublicKey = xyz+public/key=
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = vpn.example.com:51820
+PersistentKeepalive = 25
+
+[Peer]
+PublicKey = second+key=
+Endpoint = other.example.com:51820
+EOF
+)"
+    if ! out="$(normalize_conf 0 0 0 "10.8.0.0/24" <<<"${raw}")"; then
+      return 1
+    fi
+    want="$(cat <<'EOF'
+[Interface]
+PrivateKey = abc+def/123=
+Address = 10.8.0.2/32
+
+[Peer]
+PublicKey = xyz+public/key=
+AllowedIPs = 10.8.0.0/24
+Endpoint = vpn.example.com:51820
+PersistentKeepalive = 25
+
+[Peer]
+PublicKey = second+key=
+Endpoint = other.example.com:51820
+AllowedIPs = 10.8.0.0/24
+EOF
+)"
+    if [[ "${out}" != "${want}" ]]; then
+      printf '--- got ---\n%s\n--- want ---\n%s\n' "${out}" "${want}" >&2
+      return 1
+    fi
+    return 0
+  }
+
+  test_refuse_default() {
+    local raw
+    raw="$(sample_conf)"
+    if ( normalize_conf 0 0 0 "" <<<"${raw}" ) >/dev/null 2>&1; then
+      return 1
+    fi
+    return 0
+  }
+
+  test_allow_default_keeps_table() {
+    local raw out
+    raw="$(sample_conf)"
+    out="$(normalize_conf 0 0 1 "" <<<"${raw}")" || return 1
+    [[ "${out}" == *"Table = off"* ]] || return 1
+    [[ "${out}" == *"AllowedIPs = 0.0.0.0/0"* ]] || return 1
+    [[ "${out}" != *"DNS ="* ]] || return 1
+    [[ "${out}" != *"PostUp ="* ]] || return 1
+  }
+
+  test_keep_hooks_and_dns() {
+    local raw out
+    raw="$(sample_conf)"
+    out="$(normalize_conf 1 1 1 "" <<<"${raw}")" || return 1
+    [[ "${out}" == *"DNS = 1.1.1.1"* ]] || return 1
+    [[ "${out}" == *"PostUp = echo hello"* ]] || return 1
+  }
+
+  test_missing_peer_key() {
+    local raw
+    raw="$(cat <<'EOF'
+[Interface]
+PrivateKey = abc+def/123=
+Address = 10.8.0.2/32
+
+[Peer]
+AllowedIPs = 10.0.0.0/8
+EOF
+)"
+    if ( normalize_conf 0 0 0 "" <<<"${raw}" ) >/dev/null 2>&1; then
+      return 1
+    fi
+    return 0
+  }
+
+  test_names_to_remove() {
+    local out
+    out="$(printf 'wg0\nwg1\noffice\n' | names_to_remove wg0 office)"
+    [[ "${out}" == "wg1" ]]
+  }
+
+  test_sync_two_slots() {
+    local home conf
+    home="$(mktemp -d)"
+    conf="$(sample_conf)"
+    (
+      export HOME="${home}"
+      export WG_VPN_DRY_RUN=1
+      export WIREGUARD_AUTO_UP=true
+      export WIREGUARD_CONF="${conf}"
+      export WIREGUARD_ALLOWED_IPS="10.1.0.0/16"
+      export WIREGUARD_CONF_2="${conf}"
+      export WIREGUARD_ALLOWED_IPS_2="10.2.0.0/16"
+      cmd_sync
+    ) || return 1
+    [[ -f "${home}/.config/wireguard/wg0.conf" ]] || return 1
+    [[ -f "${home}/.config/wireguard/wg1.conf" ]] || return 1
+    grep -q 'AllowedIPs = 10.1.0.0/16' "${home}/.config/wireguard/wg0.conf" || return 1
+    grep -q 'AllowedIPs = 10.2.0.0/16' "${home}/.config/wireguard/wg1.conf" || return 1
+    grep -q 'PrivateKey = abc+def/123=' "${home}/.config/wireguard/wg0.conf" || return 1
+    local mode
+    mode="$(file_mode "${home}/.config/wireguard/wg0.conf")"
+    [[ "${mode}" == "600" ]] || {
+      printf 'mode wg0.conf=%s\n' "${mode}" >&2
+      return 1
+    }
+    mode="$(file_mode "${home}/.config/wireguard")"
+    [[ "${mode}" == "700" ]] || {
+      printf 'mode wireguard/=%s\n' "${mode}" >&2
+      return 1
+    }
+    grep -q 'PostUp' "${home}/.config/wireguard/wg0.conf" && return 1
+    rm -rf "${home}"
+  }
+
+  test_sync_drops_removed_slot() {
+    local home conf
+    home="$(mktemp -d)"
+    conf="$(sample_conf)"
+    (
+      export HOME="${home}"
+      export WG_VPN_DRY_RUN=1
+      export WIREGUARD_CONF="${conf}"
+      export WIREGUARD_ALLOWED_IPS="10.1.0.0/16"
+      export WIREGUARD_CONF_2="${conf}"
+      export WIREGUARD_ALLOWED_IPS_2="10.2.0.0/16"
+      cmd_sync
+      unset WIREGUARD_CONF_2 WIREGUARD_ALLOWED_IPS_2
+      cmd_sync
+    ) || return 1
+    [[ -f "${home}/.config/wireguard/wg0.conf" ]] || return 1
+    [[ ! -e "${home}/.config/wireguard/wg1.conf" ]] || return 1
+    rm -rf "${home}"
+  }
+
+  test_directory_map() {
+    local home dir conf
+    home="$(mktemp -d)"
+    dir="$(mktemp -d)"
+    conf="$(sample_conf)"
+    printf '%s\n' "${conf}" >"${dir}/office.conf"
+    printf '%s\n' "${conf}" >"${dir}/home.conf"
+    (
+      export HOME="${home}"
+      export WG_VPN_DRY_RUN=1
+      export WIREGUARD_CONF="${dir}"
+      export WIREGUARD_ALLOWED_IPS="office=10.8.0.0/24;home=192.168.50.0/24"
+      cmd_sync
+    ) || return 1
+    grep -q 'AllowedIPs = 10.8.0.0/24' "${home}/.config/wireguard/office.conf" || return 1
+    grep -q 'AllowedIPs = 192.168.50.0/24' "${home}/.config/wireguard/home.conf" || return 1
+    rm -rf "${home}" "${dir}"
+  }
+
+  test_path_list_and_base64() {
+    local home dir conf b64
+    home="$(mktemp -d)"
+    dir="$(mktemp -d)"
+    conf="$(sample_conf)"
+    printf '%s\n' "${conf}" >"${dir}/office.conf"
+    b64="$(printf '%s\n' "${conf}" | base64 | tr -d '\n')"
+    (
+      export HOME="${home}"
+      export WG_VPN_DRY_RUN=1
+      export WIREGUARD_CONF="${dir}/office.conf"
+      export WIREGUARD_ALLOWED_IPS="10.9.0.0/16"
+      export WIREGUARD_CONF_2="${b64}"
+      export WIREGUARD_ALLOWED_IPS_2="10.3.0.0/16"
+      cmd_sync
+    ) || return 1
+    grep -q 'AllowedIPs = 10.9.0.0/16' "${home}/.config/wireguard/office.conf" || return 1
+    grep -q 'AllowedIPs = 10.3.0.0/16' "${home}/.config/wireguard/wg1.conf" || return 1
+    rm -rf "${home}" "${dir}"
+  }
+
+  test_flattened_rejected() {
+    local home
+    home="$(mktemp -d)"
+    if (
+      export HOME="${home}"
+      export WG_VPN_DRY_RUN=1
+      export WIREGUARD_CONF='[Interface] PrivateKey = abc Address = 10.0.0.2/32'
+      cmd_sync
+    ) >/dev/null 2>&1; then
+      rm -rf "${home}"
+      return 1
+    fi
+    rm -rf "${home}"
+    return 0
+  }
+
+  test_show_redacts() {
+    local home conf out
+    home="$(mktemp -d)"
+    conf="$(sample_conf)"
+    (
+      export HOME="${home}"
+      export WG_VPN_DRY_RUN=1
+      export WIREGUARD_CONF="${conf}"
+      export WIREGUARD_ALLOWED_IPS="10.4.0.0/16"
+      cmd_sync
+    ) || return 1
+    out="$(HOME="${home}" cmd_show wg0)" || return 1
+    [[ "${out}" == *"PrivateKey = <redacted>"* ]] || return 1
+    [[ "${out}" != *"abc+def/123="* ]] || return 1
+    [[ "${out}" == *"AllowedIPs = 10.4.0.0/16"* ]] || return 1
+    rm -rf "${home}"
+  }
+
+  test_tilde_directory() {
+    local home dir conf
+    home="$(mktemp -d)"
+    dir="${home}/vpn"
+    mkdir -p "${dir}"
+    conf="$(sample_conf)"
+    printf '%s\n' "${conf}" >"${dir}/office.conf"
+    (
+      export HOME="${home}"
+      export WG_VPN_DRY_RUN=1
+      # Literal ~/ so expand_path resolves it against this HOME.
+      # shellcheck disable=SC2088
+      export WIREGUARD_CONF='~/vpn'
+      export WIREGUARD_ALLOWED_IPS='10.6.0.0/16'
+      cmd_sync
+    ) || return 1
+    grep -q 'AllowedIPs = 10.6.0.0/16' "${home}/.config/wireguard/office.conf" || return 1
+    rm -rf "${home}"
+  }
+
+  test_imported_survives_sync() {
+    local home conf
+    home="$(mktemp -d)"
+    conf="$(sample_conf)"
+    (
+      export HOME="${home}"
+      export WG_VPN_DRY_RUN=1
+      export WIREGUARD_CONF="${conf}"
+      export WIREGUARD_ALLOWED_IPS="10.1.0.0/16"
+      cmd_sync
+      printf '%s\n' "${conf}" >"${home}/extra.conf"
+      cmd_up --name extra --allowed-ips 10.7.0.0/16 "${home}/extra.conf"
+      cmd_sync
+    ) || return 1
+    [[ -f "${home}/.config/wireguard/extra.conf" ]] || return 1
+    grep -q 'AllowedIPs = 10.7.0.0/16' "${home}/.config/wireguard/extra.conf" || return 1
+    grep -q 'AllowedIPs = 10.1.0.0/16' "${home}/.config/wireguard/wg0.conf" || return 1
+    rm -rf "${home}"
+  }
+
+  run_test cidr test_cidr
+  run_test bad-cidr test_bad_cidr
+  run_test ipv6 test_ipv6
+  run_test default-pair test_default_pair
+  run_test not-default test_not_default
+  run_test lookup test_lookup
+  run_test iface test_iface
+  run_test normalize-override test_normalize_override
+  run_test refuse-default test_refuse_default
+  run_test allow-default test_allow_default_keeps_table
+  run_test hooks-and-dns test_keep_hooks_and_dns
+  run_test missing-peer-key test_missing_peer_key
+  run_test names-to-remove test_names_to_remove
+  run_test sync-two-slots test_sync_two_slots
+  run_test sync-drops-slot test_sync_drops_removed_slot
+  run_test directory-map test_directory_map
+  run_test path-and-base64 test_path_list_and_base64
+  run_test tilde-directory test_tilde_directory
+  run_test flattened test_flattened_rejected
+  run_test show-redacts test_show_redacts
+  run_test imported-survives test_imported_survives_sync
+
+  log "self-test ok (${pass})"
+}
+
+main() {
+  local cmd="${1:-help}"
+  if [[ $# -gt 0 ]]; then
+    shift
+  fi
+  case "${cmd}" in
+    up) cmd_up "$@" ;;
+    down) cmd_down "$@" ;;
+    status) cmd_status "$@" ;;
+    routes) cmd_routes "$@" ;;
+    show) cmd_show "$@" ;;
+    sync) cmd_sync "$@" ;;
+    help|-h|--help) usage ;;
+    self-test|--self-test) cmd_self_test ;;
+    *) die "unknown command: ${cmd}" ;;
+  esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

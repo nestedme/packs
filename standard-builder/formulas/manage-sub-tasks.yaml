@@ -1,0 +1,296 @@
+schema: 2
+name: manage-sub-tasks
+title: Manage sub-tasks
+version: 1.0.0
+description: |-
+  Use this formula when one task splits into independent sub-tasks that
+  should run together. Pass them as `tasks` (at most 32). The formula runs
+  at most 4 at a time, waits until every one has finished, and a gate
+  accepts the pass only when each report shows the work is done. A failed
+  sub-task is tried again, up to 3 passes; one that already finished returns
+  its report instead of redoing the work. The run then collects the reports
+  and returns them. Call it with `_run.completion.mode` `notify` when the
+  work will outlast this turn. Do not use it for sub-tasks that must edit
+  the same files.
+input:
+  type: object
+  required: [tasks]
+  properties:
+    tasks:
+      type: array
+      minItems: 1
+      maxItems: 32
+      description: >-
+        Independent sub-tasks. At most 32. Up to 4 run at once. Each body
+        must stand alone: what to do, how to tell it is done, and which
+        paths it may change. Sub-tasks that would edit the same files do
+        not belong in one run.
+      items:
+        type: object
+        required: [title, body]
+        properties:
+          title:
+            type: string
+            minLength: 1
+            maxLength: 200
+            description: Short name of this sub-task.
+          body:
+            type: string
+            minLength: 1
+            maxLength: 8000
+            description: >-
+              What to do, the acceptance criteria, constraints, and the
+              paths this sub-task may change.
+output:
+  type: object
+  required: [summary, reports]
+  properties:
+    summary:
+      type: string
+      minLength: 1
+      description: One line per sub-task, title and status.
+    reports:
+      type: array
+      minItems: 1
+      maxItems: 32
+      description: One report per sub-task, in input order.
+      items:
+        type: object
+        required: [index, title, status, report, summary]
+        properties:
+          index:
+            type: integer
+            minimum: 0
+            maximum: 31
+          title:
+            type: string
+            minLength: 1
+          status:
+            type: string
+            enum: [done]
+          report:
+            type: string
+            minLength: 1
+            maxLength: 1500
+          summary:
+            type: string
+            minLength: 1
+            maxLength: 300
+state:
+  schema:
+    type: object
+    properties:
+      run_attempts:
+        type: integer
+        minimum: 0
+      collect_attempts:
+        type: integer
+        minimum: 0
+  initial:
+    run_attempts: "0"
+    collect_attempts: "0"
+limits:
+  maxExecutions: 250
+start:
+  goto: [run_tasks]
+steps:
+  - id: run_tasks
+    title: "Sub-task {{ .Index }}: {{ .Item.title }}"
+    prompt: |-
+      Do only this sub-task. Do not start the others. The engine runs at
+      most 4 sub-tasks at once in this same workspace, so stay inside the
+      paths this sub-task names. Do not commit, push, or open a pull
+      request unless the body says so. Do not revert another sub-task's
+      changes.
+
+      Index: {{ .Index }}
+      Title: {{ .Item.title }}
+
+      {{ .Item.body }}
+
+      This is pass {{ .Self.Visit }} of 3.
+      {{ with .Steps.run_tasks }}
+      A previous pass already finished. In the JSON below, find the entry
+      whose index equals {{ $.Index }}. If its status is succeeded and its
+      output.status is done, call nested_formula_step_output with that same
+      summary, status, and report, then end the turn. Do not redo the work.
+      Otherwise, see what failed in its output.report and fix that instead
+      of starting over from scratch.
+
+      {{ .Output.items | toJson }}
+      {{ end }}
+
+      1. Do the work the body describes. Read the skills that work needs
+         (executing-plans, test-driven-development,
+         verification-before-completion, and the stack skill the change
+         touches).
+      2. Set status to done only when the body's acceptance criteria are
+         met. Put the evidence in report: commands, what changed, and what
+         is left. Keep report under 1500 characters and summary under 300
+         characters. A claim without evidence is not done.
+      3. If a missing fact blocks you, call nested_request_user_input
+         once. If you still cannot finish, set status to blocked or failed
+         and say why in report.
+      4. Call nested_formula_step_output with summary (one line), status
+         (done, blocked, or failed), and report. End the turn.
+    output:
+      type: object
+      required: [summary, status, report]
+      properties:
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 300
+        status:
+          type: string
+          enum: [done, blocked, failed]
+        report:
+          type: string
+          minLength: 1
+          maxLength: 1500
+    forEach:
+      items: input.tasks
+      maxConcurrency: 4
+      onItemError: continue
+    maxVisits: 3
+    then:
+      goto: [run_tasks_passed]
+  - id: collect
+    title: Collect reports
+    prompt: |-
+      Collect the sub-task reports. Do not do more work and do not change
+      code.
+
+      Sub-tasks:
+      {{ .Input.tasks | toJson }}
+
+      Results. Each entry's status is the engine status (succeeded, failed,
+      or cancelled). output.status, output.report, and output.summary are
+      what that sub-task returned:
+      {{ .Steps.run_tasks.Output.items | toJson }}
+
+      1. Build reports as a JSON array in index order, one object per
+         result: index (number), title (that sub-task's title), status
+         (output.status), report (output.report, copied unchanged),
+         summary (output.summary).
+      2. Write summary as one line per sub-task: title and status. Do not
+         put template braces in the summary.
+      3. Call nested_formula_step_output with summary and reports. End the
+         turn.
+    output:
+      type: object
+      required: [summary, reports]
+      properties:
+        summary:
+          type: string
+          minLength: 1
+        reports:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items:
+            type: object
+            required: [index, title, status, report, summary]
+            properties:
+              index:
+                type: integer
+                minimum: 0
+                maximum: 31
+              title:
+                type: string
+                minLength: 1
+              status:
+                type: string
+                enum: [done]
+              report:
+                type: string
+                minLength: 1
+                maxLength: 1500
+              summary:
+                type: string
+                minLength: 1
+                maxLength: 300
+    maxVisits: 2
+    then:
+      goto: [collect_passed]
+gates:
+  - id: run_tasks_passed
+    title: Sub-tasks done?
+    resolver: jev
+    evidence:
+      tasks: "{{ .Input.tasks | toJson }}"
+      results: "{{ .Steps.run_tasks.Output.items | toJson }}"
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Compare evidence field `tasks` (the input sub-tasks) with
+          `results` (the run_tasks items). Pass only when all of these hold.
+          There is one result per input sub-task, with indexes 0 through
+          n-1 and no gaps. Every result has status succeeded and a non-null
+          output with output.status done. Every output.report states
+          concrete evidence that its matching sub-task body in `tasks` is
+          finished (a command that passed, the files or behavior changed,
+          or the verified result). A promise, a plan, or a claim with no
+          evidence is not done.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: >-
+            answers.pass &&
+            size(steps.run_tasks.output.items) == size(input.tasks) &&
+            steps.run_tasks.output.items.all(x, x.status == "succeeded" && x.output != null && x.output.status == "done")
+          goto: [collect]
+        - id: retry
+          when: state.run_attempts < 2
+          set:
+            run_attempts: state.run_attempts + 1
+          goto: [run_tasks]
+        - id: give_up
+          default: true
+          fail:
+            reason: one or more sub-tasks did not finish
+  - id: collect_passed
+    title: Reports collected?
+    resolver: jev
+    evidence:
+      tasks: "{{ .Input.tasks | toJson }}"
+      results: "{{ .Steps.run_tasks.Output.items | toJson }}"
+      collected: "{{ .Steps.collect.Output | toJson }}"
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Compare evidence fields `tasks`, `results`, and `collected`. Pass
+          only when all of these hold. collected.reports has one entry per
+          item in `results`, in index order 0 through n-1. Each entry's
+          title equals the title at the same index in `tasks`. Each entry's
+          status is done. Each entry's report equals that result's
+          output.report, not a shorter paraphrase. collected.summary names
+          every sub-task title.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: >-
+            answers.pass &&
+            size(steps.collect.output.reports) == size(input.tasks) &&
+            steps.collect.output.reports.all(r, r.status == "done" && r.index >= 0 && r.index < size(input.tasks))
+          complete:
+            output:
+              summary: steps.collect.output.summary
+              reports: steps.collect.output.reports
+            summary: |-
+              {{ .Steps.collect.Output.summary }}
+
+              {{ .Steps.collect.Output.reports | toJson }}
+        - id: retry
+          when: state.collect_attempts < 1
+          set:
+            collect_attempts: state.collect_attempts + 1
+          goto: [collect]
+        - id: give_up
+          default: true
+          fail:
+            reason: reports were not collected

@@ -1,0 +1,112 @@
+schema: 2
+name: trace-analyze
+title: Analyze a trace
+version: 2.0.0
+description: |-
+  Use this formula to analyze Jaeger traces for a service — by trace ID or by
+  searching the incident window — and identify the failing or slow span.
+input:
+  type: object
+  required: [service]
+  properties:
+    service:
+      type: string
+      description: Service name as it appears in Jaeger
+    trace_id:
+      type: string
+      description: Specific trace ID to fetch and analyze (skips search)
+    operation:
+      type: string
+      description: Operation/span name to filter the search
+    lookback:
+      type: string
+      description: Search window, e.g. 1h, 30m (default 1h)
+start:
+  goto: [fetch]
+steps:
+  - id: fetch
+    title: Fetch traces
+    prompt: |-
+      Use the jaeger-tracing skill. Reach Jaeger (JAEGER_URL, Teleport app
+      tunnel, or port-forward) and verify /api/services. If `{{ .Input.trace_id }}` is
+      set, fetch that trace directly. Otherwise search service `{{ .Input.service }}`
+      (operation `{{ .Input.operation }}`, lookback `{{ .Input.lookback }}`, default 1h) with
+      error=true and a minDuration filter; collect 3–5 representative trace
+      IDs and fetch them.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [fetch_passed]
+  - id: analyze
+    title: Analyze spans
+    prompt: |-
+      For each fetched trace: build the span table (service, operation,
+      duration, error flag), map process tags to pod/host, and read the
+      failing span's logs. Identify the first span that errors or dominates
+      wall time.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [analyze_passed]
+  - id: report
+    title: Report findings
+    prompt: |-
+      Report: trace IDs examined with verdicts, the culprit span and its
+      quoted error evidence, the owning pod for log follow-up, and a suggested
+      next step (e.g. kubernetes-logs on that pod in the same window).
+    check:
+      human:
+        prompt: Approve, request changes, or reject this result.
+        allowRevise: true
+        maxRevisions: 3
+    then:
+      complete:
+        summary: |-
+          Completed.
+gates:
+  - id: fetch_passed
+    title: Fetch traces passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          At least one full trace retrieved, or an explicit empty-search finding with the exact query parameters used.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [analyze]
+        - id: give_up
+          default: true
+          fail:
+            reason: fetch did not pass its check
+  - id: analyze_passed
+    title: Analyze spans passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          The culprit span is named with service, operation, duration, error tags, and pod identity.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [report]
+        - id: give_up
+          default: true
+          fail:
+            reason: analyze did not pass its check

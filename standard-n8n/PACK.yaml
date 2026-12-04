@@ -1,0 +1,41 @@
+apiVersion: nested.ai/pack/v1
+name: standard-n8n
+version: 0.1.0
+description: >-
+  Local n8n workflow server for the agent. Installs n8n, starts it on
+  loopback at every boot, mints the instance MCP token, and attaches the
+  official HTTP MCP server.
+tags:
+  - nested
+  - standard
+  - n8n
+compat:
+  agentMin: "0.0.0"
+env:
+  - name: N8N_ENCRYPTION_KEY
+    required: false
+    description: >-
+      n8n credential encryption key. When unset, a key is generated and stored
+      in the n8n data directory. Existing image installs keep the previous key.
+  - name: N8N_OWNER_EMAIL
+    required: false
+    description: Owner account email (default agent@nested.local).
+  - name: N8N_OWNER_PASSWORD
+    required: false
+    description: >-
+      Owner account password. When unset, one is generated and stored in the
+      n8n data directory. Existing installs keep n8n-PASS1.
+setup:
+  - install-n8n.sh
+services:
+  - start.sh
+contents:
+  skills:
+    - nested-n8n
+    - nested-n8n-ai
+  mcp:
+    - n8n
+  setup:
+    - install-n8n.sh
+  services:
+    - start.sh

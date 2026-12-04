@@ -1,0 +1,415 @@
+schema: 2
+name: bug-fix
+title: Fix a bug
+version: 2.4.0
+description: |-
+  Use this formula for an SRE/support bug ticket: triage the symptom,
+  reproduce and confirm root cause before touching code, implement the
+  minimal fix with a regression test, then verify and fix until the project
+  gate is green. Deliberately lighter than feature-develop: no SRS/SDD, a bug
+  fix is not a new design. Set requiresSignOff: true for a production or
+  customer-facing bug to add a final human gate.
+input:
+  type: object
+  required: [ticket, slug]
+  properties:
+    ticket:
+      type: string
+      description: >-
+        The bug report: symptom, steps to reproduce if known, environment, severity, and any ticket/issue link
+    slug:
+      type: string
+      description: Bug slug (kebab-case), e.g. checkout-double-charge
+    requiresSignOff:
+      type: boolean
+      description: If true, a human must approve the fix before the run closes
+      default: false
+state:
+  schema:
+    type: object
+    properties:
+      triage_attempts:
+        type: integer
+        minimum: 0
+      reproduce_attempts:
+        type: integer
+        minimum: 0
+      fix_attempts:
+        type: integer
+        minimum: 0
+      verify_and_fix_attempts:
+        type: integer
+        minimum: 0
+      open_pr_attempts:
+        type: integer
+        minimum: 0
+  initial:
+    triage_attempts: "0"
+    reproduce_attempts: "0"
+    fix_attempts: "0"
+    verify_and_fix_attempts: "0"
+    open_pr_attempts: "0"
+start:
+  goto: [triage]
+steps:
+  - id: triage
+    title: Triage the ticket
+    prompt: |-
+      Triage this bug report for `{{ .Input.slug }}`:
+
+      {{ .Input.ticket }}
+
+      1. Restate the symptom as one testable statement: expected vs actual
+         behavior, and when/how often it happens.
+      2. Search the codebase for the affected area (grep, recent git log/blame
+         near the symptom) and for related known issues.
+      3. Decide whether the affected area is backward-compatibility sensitive
+         (public API, wire schema, DB schema, contract other services rely
+         on). Note this explicitly — the fix step must respect it.
+      4. Classify severity/scope from the ticket. Ask via
+         nested_request_user_input only if severity or the affected area is
+         too ambiguous to proceed safely.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 2
+    then:
+      goto: [triage_passed]
+  - id: reproduce
+    title: Reproduce and find root cause
+    prompt: |-
+      Reproduce `{{ .Input.slug }}` and find its root cause. Do not fix it yet.
+
+      1. Read skill `systematic-debugging` in full and follow Phases 1–2 (the
+         iron rule: no fix without a root-cause hypothesis confirmed by
+         evidence).
+      2. Reproduce the bug reliably. Prefer an automated failing test over a
+         manual repro — you'll need it for the fix step regardless.
+      3. State the root-cause hypothesis and confirm it with concrete
+         evidence (stack trace, log line, git bisect, targeted logging/print,
+         or a minimal isolated repro). "It might be X" is not confirmation.
+      4. Do not change application code in this step.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 3
+    then:
+      goto: [reproduce_passed]
+  - id: fix
+    title: Implement the minimal fix
+    prompt: |-
+      Fix `{{ .Input.slug }}` using the confirmed root cause from `reproduce`.
+
+      1. Before you create, switch, or commit on any branch, record `base`,
+         the topic's branch the pull request will merge into. The branch checked
+         out now tracks it, so `git rev-parse --abbrev-ref '@{upstream}'` prints
+         `origin/<base>`. Without an upstream, use the repository's default
+         branch: `git symbolic-ref --short refs/remotes/origin/HEAD` without
+         `origin/`. Nothing has been pushed yet, so this is still the topic's
+         branch. Report the same `base` on every visit of this step.
+      2. Read skill `systematic-debugging` Phase 3: change the root cause,
+         not the symptom, and make the smallest change that addresses it.
+      3. If the affected area is untested legacy code, read
+         `working-with-legacy-code` first.
+      4. Turn the reproduction from `reproduce` into a committed regression
+         test (skills `writing-tests`, `test-driven-development`) that fails
+         before this fix and passes after.
+      5. Do not refactor or expand scope beyond the bug. If `triage` flagged
+         backward-compatibility sensitivity, the fix must not change public
+         API/schema shape — only the faulty behavior.
+      6. Commit the fix and its regression test on one branch of this
+         repository: the branch the ticket names, if it names one, else the
+         branch checked out now. When that is the repository's
+         default branch and no branch is named, commit on a new branch
+         made from it instead, so nothing is pushed to the default branch.
+         Do not push it; the open_pr step does.
+      7. Call nested_formula_step_output with output fields `summary`,
+         `branch`: the exact name of the branch that holds this run's
+         commits (`git rev-parse --abbrev-ref HEAD` right after the commit),
+         and `base` from step 1.
+    output:
+      type: object
+      required: [summary, branch, base]
+      properties:
+        summary:
+          type: string
+        branch:
+          type: string
+          minLength: 1
+          pattern: '^[A-Za-z0-9_][A-Za-z0-9_./+-]*$'
+        base:
+          type: string
+          minLength: 1
+          pattern: '^[A-Za-z0-9_][A-Za-z0-9_./+-]*$'
+    maxVisits: 2
+    then:
+      goto: [fix_passed]
+  - id: verify_and_fix
+    title: Verify and fix
+    prompt: |-
+      Verify the fix for `{{ .Input.slug }}` and fix until the project gate is green.
+
+      1. Read skill `verification-before-completion`.
+      2. Identify the workspace verify command (RonyKIT: `make verify` from
+         backend/; fullstack UI: `make -C frontend verify` or
+         `bash frontend/verify.sh`; otherwise the repo's documented test/lint
+         gate). Run it fresh.
+      3. If it fails: diagnose, fix, re-run the same command. Repeat.
+      4. Commit every fix on `{{ .Steps.fix.Output.branch }}`, the
+         branch that holds this run's commits.
+      5. End the turn only when the gate exits 0. Put the command and a
+         short evidence summary in your last message.
+      6. If this turn is a restart after a failed gate, fix the reported
+         failures and re-run — do not re-implement from scratch.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 8
+    then:
+      goto: [verify_and_fix_passed]
+  - id: open_pr
+    title: Open pull request
+    prompt: |-
+      Open a pull request for the `{{ .Input.slug }}` fix from the branch that holds this
+      run's commits: `{{ .Steps.fix.Output.branch }}` (output `branch` of the
+      fix step). Use exactly that branch below, even when another branch
+      is checked out now, and do not switch branches.
+
+      1. Confirm the branch has every commit from this formula (do not
+         include unrelated local changes).
+      2. The request merges into `{{ .Steps.fix.Output.base }}`, the topic's branch the
+         fix step recorded (output `base`) before anything was pushed. Use it
+         on every visit of this step, and do not work it out again from
+         `@{upstream}`. When `{{ .Steps.fix.Output.base }}` is the same name as
+         `{{ .Steps.fix.Output.branch }}`, the branch tracked its own pushed copy
+         (`@{upstream}` was `origin/{{ .Steps.fix.Output.branch }}`) and names no target:
+         in step 3 count against the repository's default branch instead,
+         `git fetch origin && git rev-list --count origin/HEAD..{{ .Steps.fix.Output.branch }}`,
+         and in step 5 leave `targetBranch` out, so Nested opens the request
+         into the topic's bound branch or, without one, the repository's
+         default branch.
+      3. Check that your branch has commits ahead of it:
+         `git fetch origin {{ .Steps.fix.Output.base }} && git rev-list --count origin/{{ .Steps.fix.Output.base }}..{{ .Steps.fix.Output.branch }}`.
+         If the count is 0, do not push and do not open a request: call
+         nested_formula_step_output with output fields `summary` (say that
+         the branch has no commits ahead of `{{ .Steps.fix.Output.base }}`), `branch`, and
+         `ahead` (0), then end the turn. The run stops with that summary.
+      4. Push the branch with plain `git push origin {{ .Steps.fix.Output.branch }}`.
+         Do not add `-u` or `--set-upstream`: the run's branch keeps tracking
+         the topic's branch. Nested configures the git credentials for the
+         topic's repository; do not add tokens to remote URLs.
+      5. Open the pull request (merge request on GitLab) with the
+         `nested_git_change_request` tool: action `open`, `sourceBranch`
+         `{{ .Steps.fix.Output.branch }}`, `targetBranch` `{{ .Steps.fix.Output.base }}`, `title`, `body`.
+         The call is idempotent: `existing: true` returns the open request
+         for the same branch, so do not open a second one.
+      6. If the tool is not available or answers `CONNECTOR_REQUIRED`, the
+         repository is on GitHub, and `gh auth status` succeeds (the
+         deployment's `GH_TOKEN`), open the pull request with GitHub CLI
+         instead: `gh pr create --head {{ .Steps.fix.Output.branch }} --base {{ .Steps.fix.Output.base }} --title <title> --body-file <file>`,
+         without `--base` when step 2 leaves the target out. If gh says
+         one is already open for the branch, use the URL it prints, or
+         `gh pr view {{ .Steps.fix.Output.branch }} --json url --jq .url`.
+      7. If the tool is not available or returns an error (for example
+         `GIT_UNAVAILABLE` on a topic without a git repository,
+         `CONNECTOR_REQUIRED`, or `GIT_TOKEN_SCOPE_MISSING`) and step 6
+         does not apply or fails too, call nested_request_user_input with
+         the exact error. Do not invent a pull request URL.
+      8. Call nested_formula_step_output with output fields `summary`
+         (one line), `pr` (the `changeRequest.url`, or the URL from
+         step 6), `branch` (the pushed branch), and `ahead` (the count
+         from step 3). End the turn.
+    output:
+      type: object
+      required: [summary, branch, ahead]
+      properties:
+        summary:
+          type: string
+        pr:
+          type: string
+          format: uri
+        branch:
+          type: string
+          minLength: 1
+          pattern: '^[A-Za-z0-9_][A-Za-z0-9_./+-]*$'
+        ahead:
+          type: integer
+          minimum: 0
+    maxVisits: 2
+    then:
+      goto: [open_pr_passed]
+  - id: sign_off
+    title: Human sign-off
+    prompt: |-
+      Summarize the fix for `{{ .Input.slug }}` for a human reviewer: symptom, root
+      cause (with evidence), the fix, the regression test, the verify
+      gate evidence from `verify_and_fix`, and the pull request from
+      `open_pr`. End the turn.
+
+      If this turn is a restart after a human "revise" decision, an operator
+      note is surfaced to you: address it directly. If it requires a code
+      change, make the change and re-run the project's verify command
+      yourself before writing the updated summary — you cannot re-invoke
+      `verify_and_fix` as a separate step.
+    check:
+      human:
+        prompt: Approve, request changes, or reject this result.
+        allowRevise: true
+        maxRevisions: 3
+    then:
+      complete:
+        summary: |-
+          Completed.
+gates:
+  - id: triage_passed
+    title: Triage the ticket passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Symptom is restated as one testable statement. A concrete affected code area was identified. Backward-compatibility sensitivity was explicitly assessed (yes/no + why). No fix was applied yet.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [reproduce]
+        - id: retry
+          when: state.triage_attempts < 1
+          set:
+            triage_attempts: state.triage_attempts + 1
+          goto: [triage]
+        - id: give_up
+          default: true
+          fail:
+            reason: triage did not pass its check
+  - id: reproduce_passed
+    title: Reproduce and find root cause passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Root cause is stated as a hypothesis and backed by cited evidence (not guessed). Reproduction is reliable, ideally an automated failing test. No application code was changed.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [fix]
+        - id: retry
+          when: state.reproduce_attempts < 2
+          set:
+            reproduce_attempts: state.reproduce_attempts + 1
+          goto: [reproduce]
+        - id: give_up
+          default: true
+          fail:
+            reason: reproduce did not pass its check
+  - id: fix_passed
+    title: Implement the minimal fix passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          The change addresses the confirmed root cause, not just the symptom. A regression test exists and demonstrably fails without the fix. No unrelated scope creep. Backward compatibility preserved if flagged in triage.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [verify_and_fix]
+        - id: retry
+          when: state.fix_attempts < 1
+          set:
+            fix_attempts: state.fix_attempts + 1
+          goto: [fix]
+        - id: give_up
+          default: true
+          fail:
+            reason: fix did not pass its check
+  - id: verify_and_fix_passed
+    title: Verify and fix passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          The project's verify/test gate was run in this turn and exited 0. Evidence (command + result) is in the summary. Failures were fixed rather than ignored. Do not pass on a prior turn's output.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [open_pr]
+        - id: retry
+          when: state.verify_and_fix_attempts < 7
+          set:
+            verify_and_fix_attempts: state.verify_and_fix_attempts + 1
+          goto: [verify_and_fix]
+        - id: give_up
+          default: true
+          fail:
+            reason: verify_and_fix did not pass its check
+  - id: open_pr_passed
+    title: Open pull request passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          nested_formula_step_output recorded output field pr as an https URL for a pull request or merge request opened or found in this step, with nested_git_change_request, or with gh after that tool was unavailable or answered CONNECTOR_REQUIRED on GitHub. Do not pass if no pull request or merge request was opened or found.
+    route:
+      mode: rules
+      routes:
+        - id: nothing_ahead
+          when: steps.open_pr.output.ahead == 0
+          fail:
+            reason: open_pr found no commits on the run's branch ahead of the target and opened no pull request
+        - id: pass
+          when: answers.pass
+          goto: [after_open_pr]
+        - id: retry
+          when: state.open_pr_attempts < 1
+          set:
+            open_pr_attempts: state.open_pr_attempts + 1
+          goto: [open_pr]
+        - id: give_up
+          default: true
+          fail:
+            reason: open_pr did not pass its check
+  - id: after_open_pr
+    title: Sign-off required?
+    resolver: jev
+    # Default evidence is only open_pr_passed. The decision is an input flag.
+    evidence:
+      requires_sign_off: "{{ .Input.requiresSignOff }}"
+    questions:
+      - id: requires_sign_off
+        type: bool
+        prompt: |-
+          The operator set requiresSignOff to {{ .Input.requiresSignOff }} when
+          applying this formula. Return that exact boolean — true only when
+          human sign-off is required before the run may close.
+    route:
+      mode: rules
+      routes:
+        - id: sign_off
+          when: answers.requires_sign_off == true
+          goto: [sign_off]
+        - id: finish
+          default: true
+          complete:
+            summary: |-
+              Completed.

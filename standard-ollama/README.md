@@ -1,0 +1,15 @@
+# standard-ollama
+
+Optional local LLM for a Nested agent. Attach this pack when a deployment
+should run Ollama; the agent image does not start it.
+
+On each boot the agent:
+
+1. Runs `setup/install-ollama.sh` once (skipped after a successful install).
+2. Runs `services/start.sh` every boot: `ollama serve` on `127.0.0.1:11434`,
+   then pulls `smollm2:135m` if it is missing.
+
+A service that fails to become ready does not stop the agent. Bind
+`OLLAMA_HOST` or `OLLAMA_MODEL` as deployment env when the defaults are wrong.
+
+Skill: `nested-ollama`.

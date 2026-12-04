@@ -1,0 +1,82 @@
+apiVersion: nested.ai/pack/v1
+name: standard-debugger
+version: 0.3.0
+description: >-
+  Standard Nested debugger agent capability pack: investigate production
+  incidents across Jaeger traces, Kubernetes pod logs, Helm releases, and
+  GitHub deployment sources — including clusters and apps behind Teleport
+  (Machine ID bot access).
+tags:
+  - nested
+  - debugger
+  - standard
+  - observability
+  - kubernetes
+  - helm
+  - jaeger
+  - teleport
+compat:
+  agentMin: "0.0.0"
+env:
+  - name: TELEPORT_BOT_TOKEN
+    required: true
+    description: >-
+      Teleport Machine ID bot join token (join method: token). The bot role
+      must allow listing/reading nodes, apps, kube clusters, and DBs. Bind as
+      a deploy secret.
+  - name: TELEPORT_PROXY
+    required: true
+    description: >-
+      Teleport Proxy Service address as host:port (e.g.
+      teleport.example.com:443). Not secret, but required for tbot/tsh.
+  - name: GH_TOKEN
+    required: true
+    description: >-
+      GitHub token (classic `repo` scope or fine-grained with contents/code
+      search read) used by the gh CLI to find deployment evidence. Bind as a
+      deploy secret.
+  - name: JAEGER_URL
+    required: false
+    description: >-
+      Jaeger Query base URL (e.g. http://jaeger-query.observability:16686)
+      when directly reachable. When unset, Jaeger is reached through Teleport
+      app access or kubectl port-forward.
+  - name: KUBECONFIG
+    required: false
+    description: >-
+      Path to an existing kubeconfig. When unset, access is obtained via
+      `tsh kube login` through Teleport.
+  - name: TELEPORT_KUBE_CLUSTER
+    required: false
+    description: >-
+      Default Teleport Kubernetes cluster name for `tsh kube login` when the
+      investigation does not name one.
+setup:
+  - install-teleport.sh
+  - install-kubectl.sh
+  - install-helm.sh
+  - install-gh.sh
+  - install-jq.sh
+contents:
+  skills:
+    - teleport-access
+    - kubernetes-logs
+    - helm-release-discovery
+    - jaeger-tracing
+    - github-deploy-evidence
+    - incident-investigation
+  subagents:
+    - debugging-incident-lead
+    - debugging-trace-analyst
+    - debugging-pod-investigator
+    - debugging-deployment-archaeologist
+  formulas:
+    - incident-investigate
+    - service-locate
+    - trace-analyze
+  setup:
+    - install-teleport.sh
+    - install-kubectl.sh
+    - install-helm.sh
+    - install-gh.sh
+    - install-jq.sh

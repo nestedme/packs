@@ -1,0 +1,12 @@
+{
+  "name": "kubernetes",
+  "serverName": "kubernetes",
+  "version": "0.1.0",
+  "description": "Kubernetes and Helm MCP server (containers/kubernetes-mcp-server)",
+  "transport": "stdio",
+  "runtime": {
+    "command": "kubernetes-mcp-server"
+  },
+  "env": {},
+  "headers": {}
+}

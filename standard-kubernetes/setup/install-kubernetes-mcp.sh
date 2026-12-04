@@ -1,0 +1,286 @@
+#!/bin/bash
+# Install containers/kubernetes-mcp-server and a stdio wrapper.
+# The wrapper writes ~/.config/kubernetes-mcp-server/config.toml on each start
+# so read-only mode and toolsets follow the process environment.
+# Declared in PACK.yaml setup:; run at agent boot (not during pack verify).
+set -euo pipefail
+
+KUBERNETES_MCP_PREFIX="${KUBERNETES_MCP_PREFIX:-${HOME}/.local}"
+KUBERNETES_MCP_RELEASES_API="${KUBERNETES_MCP_RELEASES_API:-https://api.github.com/repos/containers/kubernetes-mcp-server/releases/latest}"
+
+log() {
+  printf '%s\n' "install-kubernetes-mcp: $*"
+}
+
+die() {
+  printf '%s\n' "install-kubernetes-mcp: error: $*" >&2
+  exit 1
+}
+
+require_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
+}
+
+ensure_path() {
+  local bin_dir="${KUBERNETES_MCP_PREFIX}/bin"
+  case ":${PATH}:" in
+    *":${bin_dir}:"*) ;;
+    *) PATH="${bin_dir}:${PATH}" ;;
+  esac
+  export PATH
+}
+
+ensure_path_profile() {
+  local line="export PATH=\"${KUBERNETES_MCP_PREFIX}/bin:\$PATH\""
+  local marker='# nested standard-kubernetes: kubernetes-mcp PATH'
+  local profile
+
+  for profile in "${HOME}/.profile" "${HOME}/.bashrc" "${HOME}/.zshrc"; do
+    if [[ -f "${profile}" ]] && grep -Fqx "${marker}" "${profile}"; then
+      continue
+    fi
+    {
+      printf '\n%s\n%s\n' "${marker}" "${line}"
+    } >>"${profile}"
+  done
+}
+
+detect_platform() {
+  local os arch
+
+  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  arch="$(uname -m)"
+
+  case "${os}" in
+    linux|darwin) ;;
+    *)
+      log "unsupported OS: ${os}"
+      return 1
+      ;;
+  esac
+
+  case "${arch}" in
+    x86_64|amd64) arch="amd64" ;;
+    aarch64|arm64) arch="arm64" ;;
+    *)
+      log "unsupported architecture: ${arch}"
+      return 1
+      ;;
+  esac
+
+  printf '%s %s\n' "${os}" "${arch}"
+}
+
+file_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  else
+    return 1
+  fi
+}
+
+resolve_tag() {
+  local raw
+  if [[ -n "${KUBERNETES_MCP_VERSION:-}" ]]; then
+    raw="${KUBERNETES_MCP_VERSION}"
+    case "${raw}" in
+      v*) printf '%s\n' "${raw}" ;;
+      *) printf 'v%s\n' "${raw}" ;;
+    esac
+    return 0
+  fi
+
+  curl -fsSL -H "Accept: application/vnd.github+json" "${KUBERNETES_MCP_RELEASES_API}" |
+    sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\(v[^"]*\)".*/\1/p' |
+    head -n 1
+}
+
+release_json() {
+  local tag="$1"
+  if [[ -n "${KUBERNETES_MCP_VERSION:-}" ]]; then
+    curl -fsSL -H "Accept: application/vnd.github+json" \
+      "https://api.github.com/repos/containers/kubernetes-mcp-server/releases/tags/${tag}"
+    return
+  fi
+  curl -fsSL -H "Accept: application/vnd.github+json" "${KUBERNETES_MCP_RELEASES_API}"
+}
+
+# Prints download URL on line 1 and sha256 digest (without the sha256: prefix) on line 2.
+extract_asset() {
+  local json="$1" asset="$2"
+  jq -r --arg asset "${asset}" '
+    .assets[]
+    | select(.name == $asset)
+    | .browser_download_url,
+      ((.digest // "") | sub("^sha256:"; ""))
+  ' <<<"${json}"
+}
+
+install_binary() {
+  local os arch tag asset lib_dir bin_path stamp url digest got json
+
+  read -r os arch <<<"$(detect_platform)" || return 1
+  tag="$(resolve_tag)" || {
+    log "failed to resolve kubernetes-mcp-server version"
+    return 1
+  }
+  [[ -n "${tag}" ]] || {
+    log "empty kubernetes-mcp-server version"
+    return 1
+  }
+
+  asset="kubernetes-mcp-server-${os}-${arch}"
+  lib_dir="${KUBERNETES_MCP_PREFIX}/lib/kubernetes-mcp-server"
+  bin_path="${lib_dir}/kubernetes-mcp-server"
+  stamp="${lib_dir}/VERSION"
+
+  if [[ -x "${bin_path}" && -f "${stamp}" && "$(cat "${stamp}")" == "${tag}" ]]; then
+    log "kubernetes-mcp-server ${tag} already installed"
+    return 0
+  fi
+
+  json="$(release_json "${tag}")" || {
+    log "failed to read GitHub release ${tag}"
+    return 1
+  }
+
+  {
+    read -r url
+    read -r digest || true
+  } < <(extract_asset "${json}" "${asset}") || {
+    log "release ${tag} has no asset ${asset}"
+    return 1
+  }
+
+  log "downloading ${asset} (${tag})"
+  mkdir -p "${lib_dir}"
+  curl -fsSL "${url}" -o "${bin_path}.partial" || {
+    log "download failed: ${url}"
+    rm -f "${bin_path}.partial"
+    return 1
+  }
+
+  if [[ -n "${digest}" ]]; then
+    got="$(file_sha256 "${bin_path}.partial")" || {
+      log "sha256 tool missing; refusing unverified ${asset}"
+      rm -f "${bin_path}.partial"
+      return 1
+    }
+    [[ "${got}" == "${digest}" ]] || {
+      log "sha256 mismatch for ${asset} (want ${digest}, got ${got})"
+      rm -f "${bin_path}.partial"
+      return 1
+    }
+  else
+    log "warning: GitHub release JSON has no digest for ${asset}; continuing without verification"
+  fi
+
+  chmod 0755 "${bin_path}.partial"
+  mv "${bin_path}.partial" "${bin_path}"
+  printf '%s\n' "${tag}" >"${stamp}"
+}
+
+write_wrapper() {
+  local wrapper="${KUBERNETES_MCP_PREFIX}/bin/kubernetes-mcp-server"
+  local lib_bin="${KUBERNETES_MCP_PREFIX}/lib/kubernetes-mcp-server/kubernetes-mcp-server"
+  local template
+
+  mkdir -p "${KUBERNETES_MCP_PREFIX}/bin"
+  template="$(cat <<'EOF'
+#!/bin/bash
+# stdio launcher for kubernetes-mcp-server. Rewritten by install-kubernetes-mcp.sh.
+set -euo pipefail
+
+bin="__BIN__"
+config_dir="${HOME}/.config/kubernetes-mcp-server"
+config="${config_dir}/config.toml"
+
+die() {
+  printf '%s\n' "kubernetes-mcp-server: error: $*" >&2
+  exit 1
+}
+
+is_true() {
+  local value
+  value="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
+  case "${value}" in
+    1|true|yes) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+toml_bool() {
+  if is_true "$1"; then
+    printf 'true\n'
+  else
+    printf 'false\n'
+  fi
+}
+
+toolsets_toml() {
+  local raw="$1" part
+  local -a parts=() items=()
+  local IFS=','
+  read -ra parts <<<"${raw}"
+  for part in "${parts[@]}"; do
+    part="${part#"${part%%[![:space:]]*}"}"
+    part="${part%"${part##*[![:space:]]}"}"
+    [[ -n "${part}" ]] || continue
+    [[ "${part}" =~ ^[A-Za-z0-9_./-]+$ ]] || die "invalid KUBERNETES_MCP_TOOLSETS entry: ${part}"
+    items+=("\"${part}\"")
+  done
+  ((${#items[@]} > 0)) || die "KUBERNETES_MCP_TOOLSETS is empty"
+  local joined="" item
+  for item in "${items[@]}"; do
+    if [[ -n "${joined}" ]]; then
+      joined+=", "
+    fi
+    joined+="${item}"
+  done
+  printf '[%s]\n' "${joined}"
+}
+
+[[ -x "${bin}" ]] || die "binary missing: ${bin}"
+mkdir -p "${config_dir}"
+
+read_only="$(toml_bool "${KUBERNETES_MCP_READ_ONLY:-}")"
+disable_destructive="$(toml_bool "${KUBERNETES_MCP_DISABLE_DESTRUCTIVE:-}")"
+toolsets="$(toolsets_toml "${KUBERNETES_MCP_TOOLSETS:-core,config,helm}")"
+
+cat >"${config}" <<TOML
+log_file = "stderr"
+list_output = "yaml"
+read_only = ${read_only}
+disable_destructive = ${disable_destructive}
+toolsets = ${toolsets}
+TOML
+
+helper="__KUBECONFIG_HELPER__"
+[[ -f "${helper}" ]] || die "kubeconfig helper missing: ${helper}"
+# shellcheck disable=SC1090
+source "${helper}"
+prepare_kubeconfig
+
+exec "${bin}" --config "${config}" "$@"
+EOF
+)"
+  template="${template//__BIN__/${lib_bin}}"
+  template="${template//__KUBECONFIG_HELPER__/${HOME}/.local/lib/standard-kubernetes/prepare-kubeconfig.sh}"
+  printf '%s\n' "${template}" >"${wrapper}"
+  chmod 0755 "${wrapper}"
+  [[ -x "${lib_bin}" ]] || die "binary missing after install: ${lib_bin}"
+}
+
+[[ -n "${HOME:-}" ]] || die "HOME is not set"
+require_cmd curl
+require_cmd uname
+require_cmd jq
+ensure_path
+ensure_path_profile
+install_binary
+write_wrapper
+ensure_path
+
+log "done (wrapper=${KUBERNETES_MCP_PREFIX}/bin/kubernetes-mcp-server version=$(cat "${KUBERNETES_MCP_PREFIX}/lib/kubernetes-mcp-server/VERSION"))"

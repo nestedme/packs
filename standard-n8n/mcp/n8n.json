@@ -1,0 +1,13 @@
+{
+  "name": "n8n",
+  "serverName": "n8n",
+  "version": "1.0.0",
+  "description": "n8n instance MCP (workflows, executions, builder)",
+  "transport": "http",
+  "url": "http://127.0.0.1:5678/mcp-server/http",
+  "runtime": {
+    "url": "http://127.0.0.1:5678/mcp-server/http"
+  },
+  "env": {},
+  "headers": {}
+}

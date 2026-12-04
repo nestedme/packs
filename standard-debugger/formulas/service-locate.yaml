@@ -1,0 +1,107 @@
+schema: 2
+name: service-locate
+title: Locate a service
+version: 2.0.0
+description: |-
+  Use this formula to find how and where a service is deployed: GitHub deploy
+  sources, Helm release, namespace, and the actual pods — the "find the pod
+  for service X" flow.
+input:
+  type: object
+  required: [service]
+  properties:
+    service:
+      type: string
+      description: Service name to locate
+    environment:
+      type: string
+      description: Environment/cluster hint, e.g. production, staging
+start:
+  goto: [github_evidence]
+steps:
+  - id: github_evidence
+    title: Find deployment sources in GitHub
+    prompt: |-
+      Use the github-deploy-evidence skill for `{{ .Input.service }}`
+      (environment: `{{ .Input.environment }}`): search the org's repositories for Helm
+      values, Chart.yaml, kustomize overlays, Argo CD Applications, Flux
+      HelmReleases, and deploy workflows. Extract release-name candidates,
+      namespace candidates, cluster hints, image tags, and the last deploy
+      commit/run.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [github_evidence_passed]
+  - id: cluster_map
+    title: Map release to running pods
+    prompt: |-
+      Use teleport-access (bot identity + kube login) and then
+      helm-release-discovery for `{{ .Input.service }}`: helm ls/get values/get
+      manifest to confirm the release, resolve selectors to actual pods, and
+      compare running image tags with what GitHub says was deployed.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [cluster_map_passed]
+  - id: report
+    title: Report the deployment map
+    prompt: |-
+      Report the full deployment map for `{{ .Input.service }}`: repo and chart path,
+      deploy mechanism, release, namespace, pods with images, last deploy
+      change, and any drift between GitHub and the cluster.
+    check:
+      human:
+        prompt: Approve, request changes, or reject this result.
+        allowRevise: true
+        maxRevisions: 3
+    then:
+      complete:
+        summary: |-
+          Completed.
+gates:
+  - id: github_evidence_passed
+    title: Find deployment sources in GitHub passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Repo + chart/overlay identified with release-name and namespace candidates, or an explicit 'not found in GitHub' finding with the queries tried.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [cluster_map]
+        - id: give_up
+          default: true
+          fail:
+            reason: github_evidence did not pass its check
+  - id: cluster_map_passed
+    title: Map release to running pods passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Release, namespace, selector, and live pod list confirmed; image drift (if any) called out.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [report]
+        - id: give_up
+          default: true
+          fail:
+            reason: cluster_map did not pass its check

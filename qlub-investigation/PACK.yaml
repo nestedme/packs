@@ -1,0 +1,20 @@
+apiVersion: nested.ai/pack/v1
+name: qlub-investigation
+version: 0.2.0
+description: >-
+  Qlub investigation capability pack for Slack-led incidents. Recalls prior
+  knowledge and private memory, clarifies the problem with the user, and checks
+  Jaeger, shared documents, Jira, and code repositories before reporting.
+tags:
+  - qlub
+  - investigation
+  - slack
+  - knowledge
+  - memory
+  - jaeger
+  - jira
+compat:
+  agentMin: "0.0.0"
+contents:
+  formulas:
+    - slack-investigation

@@ -1,0 +1,152 @@
+schema: 2
+name: copy-write
+title: Write copy
+version: 2.0.0
+description: |-
+  Use this formula to write or refresh marketing copy — homepage, landing
+  page, feature page, pricing, launch announcement — from product context,
+  through drafting and systematic editing, to delivery.
+input:
+  type: object
+  required: [page, product_context]
+  properties:
+    page:
+      type: string
+      description: "What copy is needed (e.g. 'homepage', 'landing page for feature X', 'launch announcement')"
+    product_context:
+      type: string
+      description: Product, audience, their problem in their words, proof points, and desired action
+    goal:
+      type: string
+      description: "Primary conversion goal (e.g. 'sign up', 'book a demo', 'upgrade')"
+    deliverable:
+      type: string
+      description: Deliverable file format
+      default: markdown
+start:
+  goto: [context]
+steps:
+  - id: context
+    title: Lock messaging context
+    prompt: |-
+      Establish the messaging foundation for the {{ .Input.page }} copy.
+      Product context: {{ .Input.product_context }}
+      Primary goal: {{ .Input.goal }} (default: the page's main CTA).
+      Read any existing product-marketing context files first. Produce: one
+      value proposition sentence, 3 supporting pillars, proof per pillar, and
+      a tone definition (3 adjectives + we-say/we-never-say pairs).
+      Delegate to the content-copywriter subagent when available.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [context_passed]
+  - id: headlines
+    title: Generate headline options
+    prompt: |-
+      Write at least 5 headline + subhead + CTA combinations for the {{ .Input.page }},
+      each from a different angle (outcome, pain, social proof, contrarian,
+      how-it-works). Apply the copywriting skill frameworks (PAS, AIDA, FAB).
+      Recommend one with a one-line rationale.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [headlines_passed]
+  - id: draft
+    title: Draft full page copy
+    prompt: |-
+      Write the complete {{ .Input.page }} copy using the chosen direction: hero,
+      sections, objection handling/FAQ, and microcopy (button labels, form
+      hints, error states). Benefits before features, concrete numbers over
+      adjectives, active voice, second person. Apply the typography skill.
+      Never invent quotes or metrics — mark gaps as TBD.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [draft_passed]
+  - id: edit
+    title: Edit and polish
+    prompt: |-
+      Run the copy-editing skill passes over the draft (structure -> clarity
+      -> voice -> cut) with the content-editor subagent when available.
+      Verify every claim against the product context; flag anything
+      unverifiable. Deliver the final copy as {{ .Input.deliverable }} (docx via the
+      docx skill when requested) plus a change summary.
+    check:
+      human:
+        prompt: Approve, request changes, or reject this result.
+        allowRevise: true
+        maxRevisions: 3
+    then:
+      complete:
+        summary: |-
+          Completed.
+gates:
+  - id: context_passed
+    title: Lock messaging context passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Value proposition is specific and benefit-led; every pillar has proof; tone is defined concretely.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [headlines]
+        - id: give_up
+          default: true
+          fail:
+            reason: context did not pass its check
+  - id: headlines_passed
+    title: Generate headline options passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          5+ distinct angles provided; every headline is specific, benefit-led, and believable; one is recommended.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [draft]
+        - id: give_up
+          default: true
+          fail:
+            reason: headlines did not pass its check
+  - id: draft_passed
+    title: Draft full page copy passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Full page copy exists with hero, sections, FAQ, and microcopy; no buzzwords or unearned superlatives.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [edit]
+        - id: give_up
+          default: true
+          fail:
+            reason: draft did not pass its check

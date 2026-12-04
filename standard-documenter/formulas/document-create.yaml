@@ -1,0 +1,217 @@
+schema: 2
+name: document-create
+title: Create a document
+version: 2.0.0
+description: |-
+  Use this formula to produce a structured long-form document — report,
+  proposal, whitepaper, decision doc, or internal communication — from
+  source material, delivered as markdown, .docx, or .pdf.
+input:
+  type: object
+  required: [topic, audience]
+  properties:
+    topic:
+      type: string
+      description: What the document is about
+    audience:
+      type: string
+      description: "Who will read it (e.g. 'executives', 'engineering', 'customers')"
+    format:
+      type: string
+      description: Deliverable file format
+      default: docx
+    source:
+      type: string
+      description: Paths, URLs, or repos to mine for material (defaults to the current workspace)
+start:
+  goto: [gather]
+steps:
+  - id: gather
+    title: Gather source material
+    prompt: |-
+      Research "{{ .Input.topic }}" for a document aimed at {{ .Input.audience }}.
+      Mine the source material: {{ .Input.source }} (if empty, use the current
+      workspace). Extract facts, decisions, numbers, and open questions with
+      citations. Reconcile conflicting sources and flag discrepancies.
+      Never invent data — mark gaps as TBD.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [gather_passed]
+  - id: outline
+    title: Outline the document
+    prompt: |-
+      Propose the document skeleton for "{{ .Input.topic }}" (audience: {{ .Input.audience }}):
+      executive summary first, then sections with a one-line intent each.
+      Pick the right genre skeleton (report: context -> findings -> options ->
+      recommendation -> risks; RFC: problem -> options -> trade-offs ->
+      decision; internal comms: use the internal-comms skill format).
+      Delegate to the content-documentation-writer subagent when available.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [outline_passed]
+  - id: draft
+    title: Draft the document
+    prompt: |-
+      Write the full draft from the approved outline. Lead with the executive
+      summary (5 sentences max). Use tables for comparisons/status, prose for
+      reasoning. Define every acronym at first use. Apply the typography
+      skill. Keep the register matched to {{ .Input.audience }}.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [draft_passed]
+  - id: edit
+    title: Edit passes
+    prompt: |-
+      Run the content-editor passes over the draft: structure -> accuracy ->
+      clarity -> brevity -> voice -> mechanics (typography skill rules).
+      Produce the edited document plus an edit report (must-fix vs consider).
+      Target 15-30% word reduction from the first draft.
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [edit_passed]
+  - id: export
+    title: Export deliverable
+    prompt: |-
+      Produce the final deliverable as {{ .Input.format }} (default docx): use the
+      docx skill (python-docx, styled headings/tables, base font set, page
+      footer) for docx; the pdf skill or LibreOffice conversion for pdf;
+      clean markdown otherwise. Verify the output (re-open the file, check
+      structure/page count) and report the file path(s).
+    output:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+    maxVisits: 1
+    then:
+      goto: [export_passed]
+  - id: approve
+    title: Final review
+    prompt: |-
+      Deliver the document path(s) with a short summary (purpose, structure,
+      open TBDs) for final approval.
+    check:
+      human:
+        prompt: Approve, request changes, or reject this result.
+        allowRevise: true
+        maxRevisions: 3
+    then:
+      complete:
+        summary: |-
+          Completed.
+gates:
+  - id: gather_passed
+    title: Gather source material passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Research notes are complete, sourced, and discrepancies/gaps are explicitly flagged.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [outline]
+        - id: give_up
+          default: true
+          fail:
+            reason: gather did not pass its check
+  - id: outline_passed
+    title: Outline the document passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Outline has an executive summary, a genre-appropriate skeleton, and headings that carry the narrative.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [draft]
+        - id: give_up
+          default: true
+          fail:
+            reason: outline did not pass its check
+  - id: draft_passed
+    title: Draft the document passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          Draft is complete per the outline, executive summary stands alone, no unexplained acronyms or unsourced claims.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [edit]
+        - id: give_up
+          default: true
+          fail:
+            reason: draft did not pass its check
+  - id: edit_passed
+    title: Edit passes passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          All must-fix items resolved; edit report shows every pass ran; final text is shorter and clearer than the draft.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [export]
+        - id: give_up
+          default: true
+          fail:
+            reason: edit did not pass its check
+  - id: export_passed
+    title: Export deliverable passed?
+    resolver: jev
+    questions:
+      - id: pass
+        type: bool
+        prompt: |-
+          The deliverable file exists in the requested format, opens cleanly, and preserves the edited content and styling.
+    route:
+      mode: rules
+      routes:
+        - id: pass
+          when: answers.pass
+          goto: [approve]
+        - id: give_up
+          default: true
+          fail:
+            reason: export did not pass its check

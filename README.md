@@ -1,8 +1,12 @@
 # Nested packs
 
-First-party Nested packs. Each directory is one pack. A pack has `PACK.yaml` plus its skills, formulas, and tools.
+These folders are packs for the Nested app.
 
-The built-in pack `nested-core` is not in this repository. The agent compiles that pack into the binary.
+Each folder is one pack. A pack has `PACK.yaml`, plus its skills, formulas, and tools.
+
+You add a pack in the Nested app. You do not build it in this repository.
+
+The built-in pack `nested-core` is not here. The agent includes that pack.
 
 ## Packs
 
@@ -18,20 +22,3 @@ The built-in pack `nested-core` is not in this repository. The agent compiles th
 | `standard-ollama` | Local Ollama |
 | `standard-wireguard` | WireGuard tools and tunnels |
 | `qlub-investigation` | Slack-led investigation for Qlub |
-
-## Verify and build
-
-`packctl` lives in a Nested checkout. Point `NESTED_BACKEND` at `cluster/backend` in that checkout.
-
-```sh
-make verify PACK=standard-builder NESTED_BACKEND=/path/to/cluster/backend
-make build  PACK=standard-builder NESTED_BACKEND=/path/to/cluster/backend
-```
-
-`make build` writes `dist/<name>-<version>.tar.gz`. That directory is gitignored.
-
-Inside a Nested checkout, the same packs are linked from `cluster/packs`. This command uses the checkout's own `packctl`:
-
-```sh
-make -C cluster/packs verify PACK=standard-builder
-```

@@ -21,4 +21,3 @@ The built-in pack `nested-core` is not here. The agent includes that pack.
 | `standard-n8n` | Local n8n and its MCP |
 | `standard-ollama` | Local Ollama |
 | `standard-wireguard` | WireGuard tools and tunnels |
-| `qlub-investigation` | Slack-led investigation for Qlub |

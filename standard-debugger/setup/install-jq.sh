@@ -4,6 +4,12 @@
 set -euo pipefail
 
 JQ_INSTALL_PREFIX="${JQ_INSTALL_PREFIX:-${HOME}/.local}"
+# Pinned release. Override JQ_VERSION (for example 1.8.2) only when needed:
+# the default version uses the SHA-256 digests below; an override must pass
+# the official sha256sum.txt of that release (or JQ_SHA256), else it fails.
+JQ_DEFAULT_VERSION="1.8.2"
+JQ_SHA256_LINUX_AMD64="b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f"
+JQ_SHA256_LINUX_ARM64="8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309"
 
 log() {
   printf '%s\n' "install-jq: $*"
@@ -67,20 +73,71 @@ detect_asset() {
   esac
 }
 
+is_sha256() {
+  [[ "$1" =~ ^[0-9a-f]{64}$ ]]
+}
+
+file_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  else
+    return 1
+  fi
+}
+
+# Prints the expected digest: JQ_SHA256, else the pinned digest for the
+# default version, else the entry in the release's official sha256sum.txt.
+expected_sha256() {
+  local version="$1" asset="$2" sum_url="$3" want=""
+  if [[ -n "${JQ_SHA256:-}" ]]; then
+    want="${JQ_SHA256}"
+  elif [[ "${version}" == "${JQ_DEFAULT_VERSION}" ]]; then
+    case "${asset}" in
+      jq-linux-amd64) want="${JQ_SHA256_LINUX_AMD64}" ;;
+      jq-linux-arm64) want="${JQ_SHA256_LINUX_ARM64}" ;;
+    esac
+  fi
+  if [[ -z "${want}" ]]; then
+    want="$(curl -fsSL --connect-timeout 10 --max-time 60 "${sum_url}" 2>/dev/null |
+      awk -v asset="${asset}" '$2 == asset { print $1; exit }' || true)"
+  fi
+  is_sha256 "${want}" || return 1
+  printf '%s\n' "${want}"
+}
+
 install_from_release() {
-  local asset url tmpdir bin_dir
+  local asset version base url tmpdir bin_dir want got
 
   asset="$(detect_asset)" || return 1
-  url="https://github.com/jqlang/jq/releases/latest/download/${asset}"
+  version="${JQ_VERSION:-${JQ_DEFAULT_VERSION}}"
+  version="${version#jq-}"
+  base="https://github.com/jqlang/jq/releases/download/jq-${version}"
+  url="${base}/${asset}"
   bin_dir="${JQ_INSTALL_PREFIX}/bin"
 
-  log "downloading ${asset}"
+  log "downloading ${asset} (jq ${version})"
   tmpdir="$(mktemp -d)"
   # shellcheck disable=SC2064
   trap "rm -rf '${tmpdir}'" RETURN
 
-  curl -fsSL "${url}" -o "${tmpdir}/jq" || {
+  curl -fsSL --connect-timeout 10 --max-time 300 "${url}" -o "${tmpdir}/jq" || {
     log "download failed: ${url}"
+    return 1
+  }
+
+  # Fail closed: a binary that cannot be checked is never installed.
+  want="$(expected_sha256 "${version}" "${asset}" "${base}/sha256sum.txt")" || {
+    log "no valid sha256 for ${asset} ${version}; refusing an unverified download (set JQ_SHA256)"
+    return 1
+  }
+  got="$(file_sha256 "${tmpdir}/jq")" || {
+    log "sha256sum and shasum are missing; refusing an unverified download"
+    return 1
+  }
+  [[ "${got}" == "${want}" ]] || {
+    log "sha256 mismatch for ${asset} (want ${want}, got ${got})"
     return 1
   }
 

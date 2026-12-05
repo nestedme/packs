@@ -1,7 +1,7 @@
 schema: 2
 name: presentation-create
 title: Create a presentation
-version: 2.0.0
+version: 2.1.0
 description: |-
   Use this formula to produce a complete slide deck (.pptx) from source
   material — e.g. "a presentation about how we built nested-agents".
@@ -26,6 +26,31 @@ input:
     theme:
       type: string
       description: Visual theme name (from theme-factory) or brand to apply; omit to be offered choices
+state:
+  schema:
+    type: object
+    properties:
+      gather_attempts:
+        type: integer
+        minimum: 0
+      outline_attempts:
+        type: integer
+        minimum: 0
+      copy_attempts:
+        type: integer
+        minimum: 0
+      build_attempts:
+        type: integer
+        minimum: 0
+      visual_review_attempts:
+        type: integer
+        minimum: 0
+  initial:
+    gather_attempts: "0"
+    outline_attempts: "0"
+    copy_attempts: "0"
+    build_attempts: "0"
+    visual_review_attempts: "0"
 start:
   goto: [gather]
 steps:
@@ -38,13 +63,16 @@ steps:
       Extract the real story: key decisions, trade-offs, turning points, and
       concrete numbers. Produce a structured research brief with citations to
       the sources. Never invent metrics — mark gaps as TBD.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [gather_passed]
   - id: outline
@@ -56,13 +84,16 @@ steps:
       supporting points. Arc: hook -> context/stakes -> journey/mechanism ->
       evidence -> payoff -> call to action.
       Delegate to the content-presentation-designer subagent when available.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [outline_passed]
   - id: copy
@@ -73,13 +104,16 @@ steps:
       content slide. Apply the copywriting skill (concrete, benefit-led, no
       buzzwords) and the typography skill (curly quotes, em dashes, no double
       spaces). Keep detail in speaker notes, not on slides.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [copy_passed]
   - id: build
@@ -90,13 +124,16 @@ steps:
       themes and apply the chosen one. Generate via a single regeneration-
       friendly Python script. Add speaker notes from the copy step. Save as
       a .pptx and report the file path.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [build_passed]
   - id: visual_review
@@ -106,13 +143,16 @@ steps:
       pages as images when possible). Check every slide for text overflow,
       overlap, contrast failures, and orphaned words. Fix in the build script
       and re-render until clean. Also export the final PDF preview.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [visual_review_passed]
   - id: approve
@@ -144,6 +184,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [outline]
+        - id: retry
+          when: state.gather_attempts < 1
+          set:
+            gather_attempts: state.gather_attempts + 1
+          goto: [gather]
         - id: give_up
           default: true
           fail:
@@ -162,6 +207,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [copy]
+        - id: retry
+          when: state.outline_attempts < 1
+          set:
+            outline_attempts: state.outline_attempts + 1
+          goto: [outline]
         - id: give_up
           default: true
           fail:
@@ -180,6 +230,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [build]
+        - id: retry
+          when: state.copy_attempts < 1
+          set:
+            copy_attempts: state.copy_attempts + 1
+          goto: [copy]
         - id: give_up
           default: true
           fail:
@@ -198,6 +253,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [visual_review]
+        - id: retry
+          when: state.build_attempts < 1
+          set:
+            build_attempts: state.build_attempts + 1
+          goto: [build]
         - id: give_up
           default: true
           fail:
@@ -216,6 +276,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [approve]
+        - id: retry
+          when: state.visual_review_attempts < 1
+          set:
+            visual_review_attempts: state.visual_review_attempts + 1
+          goto: [visual_review]
         - id: give_up
           default: true
           fail:

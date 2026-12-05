@@ -1,6 +1,6 @@
 apiVersion: nested.ai/pack/v1
 name: standard-gitea
-version: 0.1.0
+version: 0.1.1
 description: >-
   Gitea MCP for an agent: installs the official gitea/gitea-mcp server
   (pinned release, checksum-verified) and attaches it over stdio, pointed at

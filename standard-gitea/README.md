@@ -22,8 +22,7 @@ On each boot the agent:
 2. Create a Gitea personal access token for the account the agent should act
    as (scopes: at least `read:repository` and `read:issue`; add the write
    scopes for tools that change Gitea).
-3. Upload this pack (`make -C packs build PACK=standard-gitea`, then
-   `POST /pack/v1/packs:upload`) if the cell does not have it yet.
+3. Add this pack in the Nested app if the cell does not have it yet.
 4. Attach `standard-gitea` to the agent deployment and bind the `gitea-mcp`
    MCP credentials:
    - `GITEA_HOST`: the instance base URL, for example `https://git.example.com`.

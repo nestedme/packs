@@ -6,7 +6,15 @@
 set -euo pipefail
 
 KUBERNETES_MCP_PREFIX="${KUBERNETES_MCP_PREFIX:-${HOME}/.local}"
-KUBERNETES_MCP_RELEASES_API="${KUBERNETES_MCP_RELEASES_API:-https://api.github.com/repos/containers/kubernetes-mcp-server/releases/latest}"
+KUBERNETES_MCP_REPO_URL="https://github.com/containers/kubernetes-mcp-server"
+KUBERNETES_MCP_API_URL="https://api.github.com/repos/containers/kubernetes-mcp-server"
+# Pinned release. Override KUBERNETES_MCP_VERSION only when needed: the default
+# version uses the SHA-256 digests below and needs no GitHub API call; an
+# override must pass the digest GitHub publishes for the release asset (or
+# KUBERNETES_MCP_SHA256), else the install fails.
+KUBERNETES_MCP_DEFAULT_VERSION="v0.1.3"
+KUBERNETES_MCP_SHA256_LINUX_AMD64="363e43a7d865ad2d487f88a827b7d37cdd5b56b4ca6fd86affcd0e231a4104a6"
+KUBERNETES_MCP_SHA256_LINUX_ARM64="262d3f3d7800b88574b6be30c1cb4663f81481fa12bd41e02c10d43a66069d3e"
 
 log() {
   printf '%s\n' "install-kubernetes-mcp: $*"
@@ -82,29 +90,21 @@ file_sha256() {
 }
 
 resolve_tag() {
-  local raw
-  if [[ -n "${KUBERNETES_MCP_VERSION:-}" ]]; then
-    raw="${KUBERNETES_MCP_VERSION}"
-    case "${raw}" in
-      v*) printf '%s\n' "${raw}" ;;
-      *) printf 'v%s\n' "${raw}" ;;
-    esac
-    return 0
-  fi
-
-  curl -fsSL -H "Accept: application/vnd.github+json" "${KUBERNETES_MCP_RELEASES_API}" |
-    sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\(v[^"]*\)".*/\1/p' |
-    head -n 1
+  local raw="${KUBERNETES_MCP_VERSION:-${KUBERNETES_MCP_DEFAULT_VERSION}}"
+  case "${raw}" in
+    v*) printf '%s\n' "${raw}" ;;
+    *) printf 'v%s\n' "${raw}" ;;
+  esac
 }
 
 release_json() {
   local tag="$1"
-  if [[ -n "${KUBERNETES_MCP_VERSION:-}" ]]; then
-    curl -fsSL -H "Accept: application/vnd.github+json" \
-      "https://api.github.com/repos/containers/kubernetes-mcp-server/releases/tags/${tag}"
-    return
-  fi
-  curl -fsSL -H "Accept: application/vnd.github+json" "${KUBERNETES_MCP_RELEASES_API}"
+  curl -fsSL --connect-timeout 10 --max-time 60 -H "Accept: application/vnd.github+json" \
+    "${KUBERNETES_MCP_API_URL}/releases/tags/${tag}"
+}
+
+is_sha256() {
+  [[ "$1" =~ ^[0-9a-f]{64}$ ]]
 }
 
 # Prints download URL on line 1 and sha256 digest (without the sha256: prefix) on line 2.
@@ -122,14 +122,7 @@ install_binary() {
   local os arch tag asset lib_dir bin_path stamp url digest got json
 
   read -r os arch <<<"$(detect_platform)" || return 1
-  tag="$(resolve_tag)" || {
-    log "failed to resolve kubernetes-mcp-server version"
-    return 1
-  }
-  [[ -n "${tag}" ]] || {
-    log "empty kubernetes-mcp-server version"
-    return 1
-  }
+  tag="$(resolve_tag)"
 
   asset="kubernetes-mcp-server-${os}-${arch}"
   lib_dir="${KUBERNETES_MCP_PREFIX}/lib/kubernetes-mcp-server"
@@ -141,41 +134,53 @@ install_binary() {
     return 0
   fi
 
-  json="$(release_json "${tag}")" || {
-    log "failed to read GitHub release ${tag}"
-    return 1
-  }
-
-  {
-    read -r url
-    read -r digest || true
-  } < <(extract_asset "${json}" "${asset}") || {
-    log "release ${tag} has no asset ${asset}"
+  url="${KUBERNETES_MCP_REPO_URL}/releases/download/${tag}/${asset}"
+  digest=""
+  if [[ -n "${KUBERNETES_MCP_SHA256:-}" ]]; then
+    digest="${KUBERNETES_MCP_SHA256}"
+  elif [[ "${tag}" == "${KUBERNETES_MCP_DEFAULT_VERSION}" && "${os}" == "linux" ]]; then
+    case "${arch}" in
+      amd64) digest="${KUBERNETES_MCP_SHA256_LINUX_AMD64}" ;;
+      arm64) digest="${KUBERNETES_MCP_SHA256_LINUX_ARM64}" ;;
+    esac
+  fi
+  if [[ -z "${digest}" ]]; then
+    json="$(release_json "${tag}")" || {
+      log "failed to read GitHub release ${tag}"
+      return 1
+    }
+    {
+      read -r url
+      read -r digest || true
+    } < <(extract_asset "${json}" "${asset}") || {
+      log "release ${tag} has no asset ${asset}"
+      return 1
+    }
+  fi
+  # Fail closed: a binary that cannot be checked is never installed.
+  is_sha256 "${digest}" || {
+    log "no valid sha256 for ${asset} ${tag}; refusing an unverified download (set KUBERNETES_MCP_SHA256)"
     return 1
   }
 
   log "downloading ${asset} (${tag})"
   mkdir -p "${lib_dir}"
-  curl -fsSL "${url}" -o "${bin_path}.partial" || {
+  curl -fsSL --connect-timeout 10 --max-time 300 "${url}" -o "${bin_path}.partial" || {
     log "download failed: ${url}"
     rm -f "${bin_path}.partial"
     return 1
   }
 
-  if [[ -n "${digest}" ]]; then
-    got="$(file_sha256 "${bin_path}.partial")" || {
-      log "sha256 tool missing; refusing unverified ${asset}"
-      rm -f "${bin_path}.partial"
-      return 1
-    }
-    [[ "${got}" == "${digest}" ]] || {
-      log "sha256 mismatch for ${asset} (want ${digest}, got ${got})"
-      rm -f "${bin_path}.partial"
-      return 1
-    }
-  else
-    log "warning: GitHub release JSON has no digest for ${asset}; continuing without verification"
-  fi
+  got="$(file_sha256 "${bin_path}.partial")" || {
+    log "sha256 tool missing; refusing unverified ${asset}"
+    rm -f "${bin_path}.partial"
+    return 1
+  }
+  [[ "${got}" == "${digest}" ]] || {
+    log "sha256 mismatch for ${asset} (want ${digest}, got ${got})"
+    rm -f "${bin_path}.partial"
+    return 1
+  }
 
   chmod 0755 "${bin_path}.partial"
   mv "${bin_path}.partial" "${bin_path}"

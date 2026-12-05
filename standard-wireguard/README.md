@@ -59,11 +59,3 @@ wg-vpn sync
 ```
 
 `wg-vpn sync` is what boot runs. It replaces env-managed tunnels with the current variables, leaves tunnels the agent added with `wg-vpn up`, and connects every saved config unless `WIREGUARD_AUTO_UP` is false.
-
-## Build and verify
-
-```sh
-make -C cluster/packs verify PACK=standard-wireguard
-make -C cluster/packs build   PACK=standard-wireguard
-# → cluster/packs/dist/standard-wireguard-0.1.1.tar.gz
-```

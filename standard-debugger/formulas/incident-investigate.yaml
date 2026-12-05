@@ -1,7 +1,7 @@
 schema: 2
 name: incident-investigate
 title: Investigate an incident
-version: 2.0.0
+version: 2.1.0
 description: |-
   Use this formula to investigate a production incident end to end: scope the
   symptom, locate the service's deployment (GitHub + Helm + Kubernetes via
@@ -19,6 +19,23 @@ input:
     environment:
       type: string
       description: Environment/cluster hint, e.g. production, staging
+state:
+  schema:
+    type: object
+    properties:
+      scope_attempts:
+        type: integer
+        minimum: 0
+      locate_attempts:
+        type: integer
+        minimum: 0
+      gather_attempts:
+        type: integer
+        minimum: 0
+  initial:
+    scope_attempts: "0"
+    locate_attempts: "0"
+    gather_attempts: "0"
 start:
   goto: [scope]
 steps:
@@ -28,17 +45,23 @@ steps:
       Restate the incident as a testable statement: `{{ .Input.symptom }}` affecting
       service `{{ .Input.service }}` (environment: `{{ .Input.environment }}`). Pin the incident
       time window and convert it once to epoch microseconds (Jaeger) and
-      RFC3339 (kubectl). Establish access: run the teleport-access skill —
-      mint the Machine ID bot identity with tbot and list kube clusters and
-      apps. If TELEPORT_BOT_TOKEN/TELEPORT_PROXY are missing, stop and report
+      RFC3339 (kubectl). Establish cluster access by the first path that is
+      configured: Teleport (TELEPORT_BOT_TOKEN and TELEPORT_PROXY are set) —
+      run the teleport-access skill, mint the Machine ID bot identity with
+      tbot, and list kube clusters and apps; else KUBECONFIG; else the pod's
+      in-cluster credentials. Prove access with
+      `kubectl auth can-i list pods -A`. If no path works, stop and report
       the exact binding gap.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [scope_passed]
   - id: locate
@@ -49,13 +72,16 @@ steps:
       and namespace candidates, and the last deploy commit. Then the
       helm-release-discovery skill: confirm the Helm release, namespace, label
       selectors, and the actual running pods and image tags.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [locate_passed]
   - id: gather
@@ -67,13 +93,16 @@ steps:
       and kubernetes-logs (bounded timestamped logs of those pods, --previous
       when restarts > 0, events and describe). Cross-check trace IDs from logs
       against traces and pod names from spans against logs.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [gather_passed]
   - id: conclude
@@ -102,13 +131,18 @@ gates:
       - id: pass
         type: bool
         prompt: |-
-          Symptom, window, and service are pinned; teleport identity works (tsh status succeeds) or a precise access gap is reported.
+          Symptom, window, and service are pinned; cluster access works (through Teleport, KUBECONFIG, or in-cluster credentials) or a precise access gap is reported.
     route:
       mode: rules
       routes:
         - id: pass
           when: answers.pass
           goto: [locate]
+        - id: retry
+          when: state.scope_attempts < 1
+          set:
+            scope_attempts: state.scope_attempts + 1
+          goto: [scope]
         - id: give_up
           default: true
           fail:
@@ -127,6 +161,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [gather]
+        - id: retry
+          when: state.locate_attempts < 1
+          set:
+            locate_attempts: state.locate_attempts + 1
+          goto: [locate]
         - id: give_up
           default: true
           fail:
@@ -145,6 +184,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [conclude]
+        - id: retry
+          when: state.gather_attempts < 1
+          set:
+            gather_attempts: state.gather_attempts + 1
+          goto: [gather]
         - id: give_up
           default: true
           fail:

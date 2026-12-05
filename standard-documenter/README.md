@@ -55,14 +55,6 @@ builds a themed `.pptx` with speaker notes, and render-checks every slide.
 
 No MCP servers, no required env/secrets.
 
-## Build & verify
-
-```sh
-make -C packs verify PACK=standard-documenter
-make -C packs build   PACK=standard-documenter
-# → packs/dist/standard-documenter-0.2.0.tar.gz
-```
-
 ## Provenance
 
 Created 2026-08-25. Vendored skills pinned from

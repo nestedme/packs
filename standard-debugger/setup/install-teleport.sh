@@ -3,12 +3,17 @@
 # Declared in PACK.yaml setup:; run at agent boot (not during pack verify).
 #
 # The client major version must not be newer than the Teleport cluster major
-# version. Set TELEPORT_VERSION (e.g. "17.2.1") to pin; otherwise the latest
-# upstream release is installed.
+# version. The default is the pinned release below, verified against pinned
+# SHA-256 digests. Set TELEPORT_VERSION (for example "16.4.0") to match an
+# older cluster: an override is verified against the official .sha256 file on
+# cdn.teleport.dev (or TELEPORT_SHA256), and the install fails without one.
 set -euo pipefail
 
 TELEPORT_INSTALL_PREFIX="${TELEPORT_INSTALL_PREFIX:-${HOME}/.local}"
-TELEPORT_RELEASES_API="${TELEPORT_RELEASES_API:-https://api.github.com/repos/gravitational/teleport/releases/latest}"
+TELEPORT_CDN="https://cdn.teleport.dev"
+TELEPORT_DEFAULT_VERSION="18.11.10"
+TELEPORT_SHA256_LINUX_AMD64="1cc1c33cf0cb9ed9c215e595b5319fc6f4cb3d60e3f018e2154134c29826745c"
+TELEPORT_SHA256_LINUX_ARM64="5dd318a2ebbbb7ffff0d2ba665e5fd7d04c00faacd3b382a3ffc66e1b5e4b437"
 
 log() {
   printf '%s\n' "install-teleport: $*"
@@ -75,19 +80,40 @@ detect_platform() {
 
 resolve_version() {
   # Prints the version without the leading "v".
-  if [[ -n "${TELEPORT_VERSION:-}" ]]; then
-    printf '%s\n' "${TELEPORT_VERSION#v}"
-    return 0
-  fi
+  local version="${TELEPORT_VERSION:-${TELEPORT_DEFAULT_VERSION}}"
+  printf '%s\n' "${version#v}"
+}
 
-  local tag
-  tag="$(
-    curl -fsSL "${TELEPORT_RELEASES_API}" |
-      sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\([^"]*\)".*/\1/p' |
-      head -n 1
-  )" || return 1
-  [[ -n "${tag}" ]] || return 1
-  printf '%s\n' "${tag}"
+is_sha256() {
+  [[ "$1" =~ ^[0-9a-f]{64}$ ]]
+}
+
+file_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  else
+    return 1
+  fi
+}
+
+# Prints the expected digest: TELEPORT_SHA256, else the pinned digest for the
+# default version, else the official .sha256 file next to the archive.
+expected_sha256() {
+  local version="$1" arch="$2" sum_url="$3" want=""
+  if [[ -n "${TELEPORT_SHA256:-}" ]]; then
+    want="${TELEPORT_SHA256}"
+  elif [[ "${version}" == "${TELEPORT_DEFAULT_VERSION}" ]]; then
+    case "${arch}" in
+      amd64) want="${TELEPORT_SHA256_LINUX_AMD64}" ;;
+      arm64) want="${TELEPORT_SHA256_LINUX_ARM64}" ;;
+    esac
+  else
+    want="$(curl -fsSL --connect-timeout 10 --max-time 60 "${sum_url}" 2>/dev/null | cut -d' ' -f1 || true)"
+  fi
+  is_sha256 "${want}" || return 1
+  printf '%s\n' "${want}"
 }
 
 install_from_release() {
@@ -100,13 +126,11 @@ install_from_release() {
     return 1
   fi
 
-  version="$(resolve_version)" || {
-    log "failed to resolve teleport version (set TELEPORT_VERSION explicitly)"
-    return 1
-  }
+  version="$(resolve_version)"
 
-  asset="teleport-v${version}-${os}-${arch}.tar.gz"
-  url="https://cdn.teleport.dev/${asset}"
+  # Teleport publishes the client binaries as teleport-v<version>-<os>-<arch>-bin.tar.gz.
+  asset="teleport-v${version}-${os}-${arch}-bin.tar.gz"
+  url="${TELEPORT_CDN}/${asset}"
   bin_dir="${TELEPORT_INSTALL_PREFIX}/bin"
 
   log "downloading ${asset}"
@@ -114,12 +138,26 @@ install_from_release() {
   # shellcheck disable=SC2064
   trap "rm -rf '${tmpdir}'" RETURN
 
-  curl -fsSL "${url}" -o "${tmpdir}/${asset}" || {
+  curl -fsSL --connect-timeout 10 --max-time 900 "${url}" -o "${tmpdir}/${asset}" || {
     log "download failed: ${url}"
     log "hint: set TELEPORT_VERSION to the server major (tsh must not be newer than the cluster)"
     return 1
   }
-  tar -xzf "${tmpdir}/${asset}" -C "${tmpdir}" || {
+
+  # Fail closed: an archive that cannot be checked is never installed.
+  want="$(expected_sha256 "${version}" "${arch}" "${url}.sha256")" || {
+    log "no valid sha256 for ${asset}; refusing an unverified download (set TELEPORT_SHA256)"
+    return 1
+  }
+  got="$(file_sha256 "${tmpdir}/${asset}")" || {
+    log "sha256sum and shasum are missing; refusing an unverified download"
+    return 1
+  }
+  [[ "${got}" == "${want}" ]] || {
+    log "sha256 mismatch for ${asset} (want ${want}, got ${got})"
+    return 1
+  }
+  tar -xzf "${tmpdir}/${asset}" -C "${tmpdir}" teleport/tsh teleport/tbot teleport/tctl || {
     log "extract failed: ${asset}"
     return 1
   }

@@ -27,8 +27,8 @@ Then announce "Using [skill] to [purpose]" and follow the skill exactly. If it h
 
 When multiple skills apply, process skills come first — they set the approach, then implementation skills (frontend-design, etc.) carry it out. Brainstorming and systematic-debugging are Superpowers' most common process skills, but the rule holds for any of them.
 
-- "Let's build X" → superpowers:brainstorming first, then implementation skills.
-- "Fix this bug" → superpowers:systematic-debugging first, then domain skills.
+- "Let's build X" → `brainstorming` first, then implementation skills.
+- "Fix this bug" → `systematic-debugging` first, then domain skills.
 
 ## Red Flags
 
@@ -54,9 +54,15 @@ These thoughts mean STOP—you're rationalizing:
 If your harness appears here, read its reference file for special instructions:
 
 - Codex: `references/codex-tools.md`
+- Gemini CLI: `references/gemini-tools.md`
 - Pi: `references/pi-tools.md`
 - Antigravity: `references/antigravity-tools.md`
 
 ## User Instructions
 
 User instructions (CLAUDE.md, AGENTS.md, GEMINI.md, etc, direct requests) take precedence over skills, which in turn override default behavior. Only skip skill workflows or instructions when your human partner has explicitly told you to.
+
+---
+
+_Adapted from the `using-superpowers` skill in
+[obra/superpowers](https://github.com/obra/superpowers) (MIT, see `LICENSE.txt`)._

@@ -2,12 +2,12 @@
 
 Formulas in this pack are schema 2.
 
-Capability pack mirroring the staging **builder** deployment
-(`uNzDtSpiUTO0YZj9Gqb6SMoX` on agent `default-agent`, exported 2026-08-17).
+Capability pack for building and changing software. It started as an export
+of the staging **builder** deployment on 2026-08-17 and is maintained here.
 
 ## Contents
 
-- Skills: 39 (RonyKIT + Obra + IEEE 830 / 1016 + `ai-slop-cleaner` + `user-journey`; duplicate names prefer RonyKIT)
+- Skills: 40 (RonyKIT + obra/superpowers (MIT, `LICENSE.txt` in each adapted skill) + IEEE 830 / 1016 + `ai-slop-cleaner` + `user-journey` + `graphify`; duplicate names prefer RonyKIT)
 - Subagents: 13 engineering / orchestrator agents
 - Formulas: `feature-develop` (SRS → SDD → human approve/revise → implement
   → verify-and-fix), `bug-fix` (triage → reproduce → fix → verify-and-fix →

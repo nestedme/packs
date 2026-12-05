@@ -61,3 +61,8 @@ previous fix didn't hold.
 - Trying random changes to see what sticks.
 - Adding defensive `if x == nil` guards without knowing why `x` is nil.
 - Declaring it fixed because the symptom disappeared once.
+
+---
+
+_Adapted from the `systematic-debugging` skill in
+[obra/superpowers](https://github.com/obra/superpowers) (MIT, see `LICENSE.txt`)._

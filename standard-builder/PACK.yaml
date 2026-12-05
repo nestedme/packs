@@ -1,9 +1,10 @@
 apiVersion: nested.ai/pack/v1
 name: standard-builder
-version: 0.31.1
+version: 0.32.0
 description: >-
-  Standard Nested builder agent capability pack, mirrored from the
-  staging `builder` deployment (skills, subagents, formulas, MCP).
+  Standard Nested builder agent capability pack: skills, subagents, formulas,
+  the RonyKit MCP server, and pinned Go, gh, ronyup, and graphify tools for
+  building and changing software.
 tags:
   - nested
   - builder
@@ -86,6 +87,7 @@ contents:
     - finishing-a-development-branch
     - test-driven-development
     - receiving-code-review
+    - graphify
   subagents:
     - agents-orchestrator
     - engineering-autonomous-optimization-architect

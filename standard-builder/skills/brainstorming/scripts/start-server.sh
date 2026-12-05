@@ -141,12 +141,10 @@ fi
 printf '%s\n' "$SERVER_ID" > "$SERVER_ID_FILE"
 chmod 600 "$SERVER_ID_FILE" 2>/dev/null || true
 
-# Kill any existing server
-if [[ -f "$PID_FILE" ]]; then
-  old_pid=$(cat "$PID_FILE")
-  kill "$old_pid" 2>/dev/null
-  rm -f "$PID_FILE"
-fi
+# No "kill the existing server" step: SESSION_DIR is new for every start
+# ($$ plus the time), so it never holds an old PID file. Stop an earlier
+# session with stop-server.sh, which checks the server instance id before it
+# sends a signal.
 
 cd "$SCRIPT_DIR" || exit 1
 

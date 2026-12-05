@@ -157,7 +157,7 @@ Exact permission models vary by platform. Sanity uses role-based access. Content
 
 ### Programmatic SEO
 
-Use CMS as the data source for programmatic pages. Store structured data (FAQs, comparisons, city pages) as content types and generate pages from queries. See **programmatic-seo** skill.
+Use CMS as the data source for programmatic pages. Store structured data (FAQs, comparisons, city pages) as content types and generate pages from queries.
 
 ### Copywriting
 
@@ -165,11 +165,11 @@ CMS content models enforce consistent structure. Define fields that match your c
 
 ### Site Architecture
 
-URL structure, navigation hierarchy, and internal linking all depend on how content is organized in the CMS. Plan your content model and site architecture together. See **site-architecture** skill.
+URL structure, navigation hierarchy, and internal linking all depend on how content is organized in the CMS. Plan your content model and site architecture together.
 
 ### Email Sequences
 
-Pull CMS content into email templates for consistent messaging across web and email. Case studies, testimonials, and blog posts can feed email nurture sequences. See **emails** skill.
+Pull CMS content into email templates for consistent messaging across web and email. Case studies, testimonials, and blog posts can feed email nurture sequences.
 
 ---
 
@@ -187,8 +187,8 @@ Pull CMS content into email templates for consistent messaging across web and em
 
 ---
 
-## Relevant Integration Guides
+## Official API Documentation
 
-- [Sanity](../../../tools/integrations/sanity.md) — GROQ queries, mutations, CLI
-- [Contentful](../../../tools/integrations/contentful.md) — Delivery/Management APIs, publishing
-- [Strapi](../../../tools/integrations/strapi.md) — REST CRUD, filters, document API
+- [Sanity](https://www.sanity.io/docs) — GROQ queries, mutations, CLI
+- [Contentful](https://www.contentful.com/developers/docs/) — Delivery/Management APIs, publishing
+- [Strapi](https://docs.strapi.io/) — REST CRUD, filters, document API

@@ -1,6 +1,6 @@
 apiVersion: nested.ai/pack/v1
 name: standard-documenter
-version: 0.2.1
+version: 0.2.2
 description: >-
   Standard Nested documenter agent capability pack: documents (docx),
   presentations (pptx), spreadsheets (xlsx), PDFs, marketing copy, and

@@ -318,3 +318,8 @@ Otherwise → not TDD
 ```
 
 No exceptions without your human partner's permission.
+
+---
+
+_Adapted from the `test-driven-development` skill in
+[obra/superpowers](https://github.com/obra/superpowers) (MIT, see `LICENSE.txt`)._

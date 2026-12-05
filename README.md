@@ -20,4 +20,5 @@ The built-in pack `nested-core` is not here. The agent includes that pack.
 | `standard-kubernetes` | Kubernetes MCP, kubectl, Helm, and Kustomize |
 | `standard-n8n` | Local n8n and its MCP |
 | `standard-ollama` | Local Ollama |
+| `standard-social` | X (Twitter) and LinkedIn MCP servers and social-media skill |
 | `standard-wireguard` | WireGuard tools and tunnels |

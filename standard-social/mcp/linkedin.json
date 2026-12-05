@@ -1,0 +1,22 @@
+{
+  "name": "linkedin",
+  "serverName": "linkedin",
+  "version": "0.1.0",
+  "description": "LinkedIn REST API MCP server: profiles, posts, media/carousel uploads, comments, reactions, Company & Showcase Pages, events, and ads.",
+  "transport": "stdio",
+  "runtime": {
+    "command": "mcp-linkedin",
+    "args": [],
+    "env": {
+      "LINKEDIN_ACCESS_TOKEN": "${LINKEDIN_ACCESS_TOKEN}"
+    }
+  },
+  "credentials": {
+    "required": {
+      "env": ["LINKEDIN_ACCESS_TOKEN"]
+    },
+    "help": "LINKEDIN_ACCESS_TOKEN is an OAuth 2.0 access token from the LinkedIn developer portal. Optional pack env vars: LINKEDIN_API_VERSION (YYYYMM), LINKEDIN_API_BASE_URL."
+  },
+  "env": {},
+  "headers": {}
+}

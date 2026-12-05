@@ -1,0 +1,56 @@
+apiVersion: nested.ai/pack/v1
+name: standard-social
+version: 0.1.0
+description: >-
+  Social media capability pack for an agent: installs the Nested X (Twitter)
+  API v2 MCP server (mcp-x) and LinkedIn REST API MCP server (mcp-linkedin)
+  from nestedme/mcp (pinned commit, checksum-verified) and attaches both over
+  stdio, with an operational social-media skill and workspace guide.
+tags:
+  - nested
+  - standard
+  - social
+  - linkedin
+  - x
+  - twitter
+  - mcp
+compat:
+  agentMin: "0.0.0"
+env:
+  - name: X_BEARER_TOKEN
+    required: false
+    description: >-
+      Optional X app-only Bearer token used when public read tools are called
+      with use_app_token: true.
+  - name: LINKEDIN_API_VERSION
+    required: false
+    description: >-
+      Optional LinkedIn monthly API version header (YYYYMM, default 202602).
+      Update when LinkedIn sunsets an older monthly version (HTTP 426).
+  - name: X_API_BASE_URL
+    required: false
+    description: >-
+      Optional override for the X API v2 base URL (defaults to
+      https://api.x.com/2).
+  - name: LINKEDIN_API_BASE_URL
+    required: false
+    description: >-
+      Optional override for the LinkedIn API base URL (defaults to
+      https://api.linkedin.com).
+setup:
+  - install-social-mcp.sh
+guide:
+  - id: social
+    title: Social Media (X and LinkedIn)
+    src: social.md
+    order: 85
+contents:
+  skills:
+    - social-media
+  mcp:
+    - x
+    - linkedin
+  setup:
+    - install-social-mcp.sh
+  guide:
+    - social.md

@@ -1,0 +1,22 @@
+{
+  "name": "x",
+  "serverName": "x",
+  "version": "0.1.0",
+  "description": "X (Twitter) API v2 MCP server: posts, media uploads, timelines, users, relationships, engagement, lists, DMs, spaces, and trends.",
+  "transport": "stdio",
+  "runtime": {
+    "command": "mcp-x",
+    "args": [],
+    "env": {
+      "X_ACCESS_TOKEN": "${X_ACCESS_TOKEN}"
+    }
+  },
+  "credentials": {
+    "required": {
+      "env": ["X_ACCESS_TOKEN"]
+    },
+    "help": "X_ACCESS_TOKEN is an OAuth 2.0 user access token from the X developer portal. Optional pack env vars: X_BEARER_TOKEN, X_API_BASE_URL."
+  },
+  "env": {},
+  "headers": {}
+}

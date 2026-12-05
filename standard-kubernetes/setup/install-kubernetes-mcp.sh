@@ -143,7 +143,8 @@ install_binary() {
       amd64) digest="${KUBERNETES_MCP_SHA256_LINUX_AMD64}" ;;
       arm64) digest="${KUBERNETES_MCP_SHA256_LINUX_ARM64}" ;;
     esac
-  else
+  fi
+  if [[ -z "${digest}" ]]; then
     json="$(release_json "${tag}")" || {
       log "failed to read GitHub release ${tag}"
       return 1

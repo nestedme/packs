@@ -109,7 +109,7 @@ resolve_sha256() {
     return 0
   fi
 
-  fetched="$(curl -fsSL "${sum_url}" 2>/dev/null | awk '{print $1}' || true)"
+  fetched="$(curl -fsSL --connect-timeout 10 --max-time 60 "${sum_url}" 2>/dev/null | awk '{print $1}' || true)"
   if is_sha256 "${fetched}"; then
     printf '%s\n' "${fetched}"
     return 0

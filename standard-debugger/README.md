@@ -54,7 +54,7 @@ installs into `~/.local/bin` (override with `*_INSTALL_PREFIX`):
 
 An install with a `*_VERSION` override is checked against the official
 checksum for that release (or `*_SHA256`). Without a valid checksum the
-install fails; it never installs an unverified download.
+install fails; it never installs an unverified download. If the release download or its checksum check fails, `install-kubectl.sh` and `install-jq.sh` fall back to a signed apt package, and the installers fall back to Homebrew where it exists; those packages can be a different version than the pin.
 
 ## Required secrets / env
 

@@ -108,7 +108,8 @@ expected_sha256() {
       amd64) want="${HELM_SHA256_LINUX_AMD64}" ;;
       arm64) want="${HELM_SHA256_LINUX_ARM64}" ;;
     esac
-  else
+  fi
+  if [[ -z "${want}" ]]; then
     want="$(curl -fsSL --connect-timeout 10 --max-time 60 "${sum_url}" 2>/dev/null | cut -d' ' -f1 || true)"
   fi
   is_sha256 "${want}" || return 1

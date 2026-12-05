@@ -20,8 +20,8 @@ does not stop the agent.
 Bind `N8N_ENCRYPTION_KEY`, `N8N_OWNER_EMAIL`, or `N8N_OWNER_PASSWORD` when the
 defaults are wrong. Volumes created by the old in-image sidecar keep working:
 an existing `database.sqlite` reuses the previous encryption key and
-`n8n-PASS1`. Because n8n listens only on loopback, that legacy password is
-not reachable from the network. To change it, change the owner password in
+`n8n-PASS1`. While n8n listens only on loopback (the default
+`N8N_LISTEN_ADDRESS`), that legacy password is not reachable from the network. To change it, change the owner password in
 n8n first, then bind the new value as `N8N_OWNER_PASSWORD`.
 A new install generates a password with 128 random bits.
 

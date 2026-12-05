@@ -1,6 +1,6 @@
 apiVersion: nested.ai/pack/v1
 name: standard-debugger
-version: 0.3.1
+version: 0.3.2
 description: >-
   Standard Nested debugger agent capability pack: investigate production
   incidents across Jaeger traces, Kubernetes pod logs, Helm releases, and

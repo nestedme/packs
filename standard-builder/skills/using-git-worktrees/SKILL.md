@@ -173,3 +173,8 @@ Ready to implement <feature-name>
 | "The worktree directory is surely ignored already" | Run `git check-ignore`. An unignored worktree directory commits the whole tree into the repo. |
 | "Any directory name works" | Explicit instructions beat an existing project-local directory, which beats the `.worktrees/` default. |
 | "The workspace is fresh — baseline tests can wait" | A dirty baseline makes every later failure ambiguous. Run the tests now; proceeding past failures is your human partner's call. |
+
+---
+
+_Adapted from the `using-git-worktrees` skill in
+[obra/superpowers](https://github.com/obra/superpowers) (MIT, see `LICENSE.txt`)._

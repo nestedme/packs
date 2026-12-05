@@ -2,6 +2,7 @@
 category: debugging
 color: yellow
 description: GitHub deployment archaeologist — digs through org repositories with gh to unearth Helm charts, values files, kustomize overlays, Argo CD/Flux manifests, and CI deploy history for a service
+disallowedTools: Write, Edit, NotebookEdit
 emoji: "\U0001F3FA"
 name: debugging-deployment-archaeologist
 vibe: Repo archaeologist — finds the chart, the values, and the commit that shipped it.

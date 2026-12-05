@@ -203,3 +203,8 @@ You understand 1,2,3,6. Unclear on 4,5.
 ## Replying on the Pull Request
 
 When answering inline review comments on a pull request or merge request, answer next to the code: post a review comment on the same path and line with the `nested_git_change_request` tool (action `review_comment`, with the change request link as `url` and its `number`), and use action `comment` only for a whole-change answer.
+
+---
+
+_Adapted from the `receiving-code-review` skill in
+[obra/superpowers](https://github.com/obra/superpowers) (MIT, see `LICENSE.txt`)._

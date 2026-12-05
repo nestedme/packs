@@ -2,6 +2,7 @@
 category: debugging
 color: blue
 description: Kubernetes pod specialist — maps Helm releases to actual pods, reads bounded timestamped logs (current and previous), and correlates events, restarts, and probe failures
+disallowedTools: Write, Edit, NotebookEdit
 emoji: "\U0001F4DC"
 name: debugging-pod-investigator
 vibe: Pod bloodhound — from release name to the exact crashing container's last words.

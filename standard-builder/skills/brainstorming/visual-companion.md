@@ -102,6 +102,13 @@ bash scripts/start-server.sh \
 
 Use `--url-host` to control what hostname is printed in the returned URL JSON.
 
+`--host 0.0.0.0` makes the server reachable from every network the machine
+is on. The session key in the URL still gates access, but treat that URL as a
+secret: do not post it in a public channel. Prefer the default loopback bind,
+and use `--host 0.0.0.0` only when the browser cannot reach loopback. On a
+Nested agent with no browser, share a screenshot with `nested_share_file`
+instead of a URL.
+
 ## The Loop
 
 1. **Check server is alive**, then **write HTML** to a new file in `screen_dir`:

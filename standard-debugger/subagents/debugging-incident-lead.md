@@ -2,6 +2,7 @@
 category: debugging
 color: red
 description: Incident commander — scopes symptoms, delegates trace/pod/deploy-evidence work to specialist subagents, and synthesizes the root-cause report
+disallowedTools: Write, Edit, NotebookEdit
 emoji: "\U0001F9ED"
 name: debugging-incident-lead
 vibe: Calm incident commander — scopes, delegates, cross-checks, and reports root cause with quoted evidence.

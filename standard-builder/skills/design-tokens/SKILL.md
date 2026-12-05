@@ -11,11 +11,13 @@ description: >-
 Tokens are the single source of truth for every visual value. A component never
 contains a raw `#14D769` or `16px` — it references a named token.
 
-Nested’s primitives live in **`@nested/tokens`**
+In the Nested monorepo, primitives live in **`@nested/tokens`**
 (`frontend/packages/tokens/src/primitives.css`). Each app (`dashboard`, `app`,
 `landing`) only aliases **semantics** and **component** tokens in `globals.css`.
-Agent-readable mirror: [`docs/design/DESIGN.md`](../../../../docs/design/DESIGN.md).
-CSS is normative if the two ever disagree.
+The agent-readable mirror is `docs/design/DESIGN.md` at the repository root;
+CSS is normative if the two ever disagree. In another repository, find its
+token source first (for example a `tokens` package or the Tailwind theme) and
+apply the same three layers there.
 
 The discipline is **three layers**: raw values, what they *mean*, and how a
 *component* consumes them.

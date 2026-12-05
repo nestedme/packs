@@ -122,5 +122,5 @@ Open these when you need the full detail (progressive disclosure):
 
 Rules distilled from **Matthew Butterick's *Practical Typography***
 (<https://practicaltypography.com>), the standard reference for everyday digital
-typography; if useful, support his work. Restructured into RonyKit's
+typography; if useful, support his work. Restructured into a
 self-contained skill format (paraphrased, not reproduced).

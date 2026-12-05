@@ -8,6 +8,12 @@ You add a pack in the Nested app. You do not build it in this repository.
 
 The built-in pack `nested-core` is not here. The agent includes that pack.
 
+## Shared skills
+
+`standard-builder` and `standard-documenter` both ship the `typography` skill.
+When an agent has both packs, the later pack replaces the skill with the same
+name. Keep the two copies identical: change both in the same commit.
+
 ## Packs
 
 | Directory | Role |

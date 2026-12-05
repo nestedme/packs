@@ -2,7 +2,7 @@
 
 The "distribute" half of content strategy. Creating a great piece is table stakes; the leverage is in getting it seen. This reference expands the **Create Once, Distribute Twice** section of the skill.
 
-Cross-links: ORB channel-type playbook lives in **launch**; atomization/repurposing workflows (podcast → clips, blog → thread) live in **social**. This file consolidates the strategy that ties them together—don't re-derive ORB from scratch here.
+Cross-link: posting on X and LinkedIn lives in **social-media** (`standard-social` pack). This file consolidates the distribution strategy.
 
 ## Create Once, Distribute Twice
 
@@ -67,7 +67,7 @@ Each turn of the loop lowers the cost of the next piece (you learn what lands) a
 
 ## Atomization Checklist (per flagship)
 
-For each major piece, produce (see **social** for the platform-native execution):
+For each major piece, produce (see **social-media** for posting on X and LinkedIn):
 - [ ] 3–5 standalone social posts from the subheads/key points
 - [ ] 1 thread (Twitter/X) or carousel (LinkedIn/Instagram) of the core argument
 - [ ] 2–4 short-form video clips (if source is video/podcast)
@@ -77,7 +77,5 @@ For each major piece, produce (see **social** for the platform-native execution)
 
 ## Related
 
-- **launch** — ORB channel-type playbook and launch-day distribution
-- **social** — atomization/repurposing workflows and platform-native execution
-- **emails** — the owned channel that converts distributed attention
-- **ai-seo** — making owned content citable by LLMs (another distribution surface)
+- **social-media** (pack `standard-social`) — posting and repurposing on X and LinkedIn
+- **copywriting** — writing the pieces you distribute

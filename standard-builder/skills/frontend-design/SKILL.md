@@ -15,11 +15,11 @@ description: >-
 **Do not** run `create-next-app`, `create vite`, or write UI until:
 
 1. You have **asked** the user design questions (aesthetic, audience, light/dark, brand constraints, v1 screens).
-2. You have written `docs/design/<app>-frontend-design.md` with a token plan and design-system rules (MCP `design-frontend`, template
-   `architecture/frontend-design-template`).
+2. You have written `docs/design/<app>-frontend-design.md` (or the repo's documented location) with a token plan and design-system rules. If the session has the MCP tool `design-frontend` or the repo has the template
+   `architecture/frontend-design-template`, use it.
 3. The user has set `status: approved` in the doc frontmatter.
 
-Also read `design-tokens` and `typography` skills before implementing. `frontend/verify.sh` enforces the approved design doc.
+Also read `design-tokens` and `typography` skills before implementing. In repositories that have `frontend/verify.sh` (the Nested monorepo), that script enforces the approved design doc.
 
 Approach this as the design lead at a small studio: every client gets a visual
 identity that could not be mistaken for anyone else's. Make deliberate,

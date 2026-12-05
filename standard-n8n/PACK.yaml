@@ -1,6 +1,6 @@
 apiVersion: nested.ai/pack/v1
 name: standard-n8n
-version: 0.1.1
+version: 0.1.2
 description: >-
   Local n8n workflow server for the agent. Installs n8n, starts it on
   loopback at every boot, mints the instance MCP token, and attaches the

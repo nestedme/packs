@@ -16,11 +16,3 @@ The cloud-agent image does not contain Docker. Attach this pack to the deploymen
 | `services/start.sh` | Every boot | Installs the CLI if a new container lost `/usr`, then sources `/nested/bin/docker-daemon.sh` and starts `dockerd` |
 
 The image keeps `docker-daemon.sh` because the overlay2-to-vfs fallback is specific to Sysbox. The entrypoint does not start the daemon.
-
-## Build and verify
-
-```sh
-make -C cluster/packs verify PACK=standard-docker
-make -C cluster/packs build   PACK=standard-docker
-# → cluster/packs/dist/standard-docker-0.1.0.tar.gz
-```

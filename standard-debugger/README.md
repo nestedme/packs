@@ -46,11 +46,15 @@ installs into `~/.local/bin` (override with `*_INSTALL_PREFIX`):
 
 | Script | Installs | Notes |
 |---|---|---|
-| `install-teleport.sh` | `tsh`, `tbot`, `tctl` | Latest upstream release; pin `TELEPORT_VERSION` to the cluster major (client must not be newer) |
-| `install-kubectl.sh` | `kubectl` | `dl.k8s.io` stable (or `KUBECTL_VERSION`), sha256-verified |
-| `install-helm.sh` | `helm` v3 | Latest `helm/helm` release (or `HELM_VERSION`), sha256-verified |
+| `install-teleport.sh` | `tsh`, `tbot`, `tctl` | Teleport 18.11.10, pinned SHA-256. Set `TELEPORT_VERSION` to the cluster version for an older cluster (client must not be newer) |
+| `install-kubectl.sh` | `kubectl` | v1.37.3, pinned SHA-256 (or `KUBECTL_VERSION`) |
+| `install-helm.sh` | `helm` v3 | v3.22.1, pinned SHA-256 (or `HELM_VERSION`) |
 | `install-gh.sh` | `gh` 2.103.3 | Immutable Linux release, SHA-256 verified; no apt/brew or other mutable fallbacks |
-| `install-jq.sh` | `jq` | For JSON logs and Jaeger API responses |
+| `install-jq.sh` | `jq` | 1.8.2, pinned SHA-256 (or `JQ_VERSION`); for JSON logs and Jaeger API responses |
+
+An install with a `*_VERSION` override is checked against the official
+checksum for that release (or `*_SHA256`). Without a valid checksum the
+install fails; it never installs an unverified download.
 
 ## Required secrets / env
 
@@ -59,22 +63,23 @@ are never stored in the pack.
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `TELEPORT_BOT_TOKEN` | yes | Machine ID bot join token (join method `token`); bot role must list/read nodes, apps, kube clusters, DBs |
-| `TELEPORT_PROXY` | yes | Teleport Proxy address `host:port` |
-| `GH_TOKEN` | yes | GitHub token for `gh` search across the org's repos |
+| `TELEPORT_BOT_TOKEN` | no | Machine ID bot join token (join method `token`); bot role must list/read nodes, apps, kube clusters, DBs. Needed when the infrastructure sits behind Teleport |
+| `TELEPORT_PROXY` | no | Teleport Proxy address `host:port`; bind with `TELEPORT_BOT_TOKEN` |
+| `GH_TOKEN` | no | GitHub token for `gh` search across the org's repos; without it the GitHub evidence steps report the gap |
 | `JAEGER_URL` | no | Direct Jaeger Query URL; otherwise reached via Teleport app access or port-forward |
 | `KUBECONFIG` | no | Existing kubeconfig path; otherwise `tsh kube login` is used |
 | `TELEPORT_KUBE_CLUSTER` | no | Default Teleport kube cluster name |
 
+Cluster access needs one of these: Teleport (`TELEPORT_BOT_TOKEN` and
+`TELEPORT_PROXY`), a `KUBECONFIG` path, or in-cluster credentials.
+
+Setup installs pinned, checksum-verified releases: kubectl v1.37.3, Helm
+v3.22.1, jq 1.8.2, GitHub CLI 2.103.3, and Teleport 18.11.10 (`tsh`, `tbot`,
+`tctl`). The Teleport client must not be newer than the cluster: set
+`TELEPORT_VERSION` to the cluster's version for an older cluster. An override
+is checked against the official `.sha256` file and fails without one.
+
 No MCP servers; all capabilities are CLI + HTTP API based.
-
-## Build & verify
-
-```sh
-make -C packs verify PACK=standard-debugger
-make -C packs build   PACK=standard-debugger
-# → packs/dist/standard-debugger-0.3.0.tar.gz
-```
 
 ## Provenance
 

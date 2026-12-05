@@ -5,7 +5,10 @@ should run Ollama; the agent image does not start it.
 
 On each boot the agent:
 
-1. Runs `setup/install-ollama.sh` once (skipped after a successful install).
+1. Runs `setup/install-ollama.sh` once (skipped after a successful install):
+   Ollama v0.40.21 from the GitHub release, verified against a pinned
+   SHA-256. `OLLAMA_INSTALL_VERSION` selects another release; it is checked
+   against that release's `sha256sum.txt`.
 2. Runs `services/start.sh` every boot: `ollama serve` on `127.0.0.1:11434`,
    then pulls `smollm2:135m` in the background if it is missing. The pull
    does not hold up boot; its log is `ollama-pull.log` in the Ollama data

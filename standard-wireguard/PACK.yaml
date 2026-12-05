@@ -1,6 +1,6 @@
 apiVersion: nested.ai/pack/v1
 name: standard-wireguard
-version: 0.1.1
+version: 0.1.2
 description: >-
   WireGuard VPN for an agent. Installs wg, wg-quick, and wg-vpn, then connects
   each provided .conf at boot. A tunnel can carry more than one config, and

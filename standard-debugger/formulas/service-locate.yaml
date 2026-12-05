@@ -1,7 +1,7 @@
 schema: 2
 name: service-locate
 title: Locate a service
-version: 2.0.0
+version: 2.1.0
 description: |-
   Use this formula to find how and where a service is deployed: GitHub deploy
   sources, Helm release, namespace, and the actual pods — the "find the pod
@@ -16,6 +16,19 @@ input:
     environment:
       type: string
       description: Environment/cluster hint, e.g. production, staging
+state:
+  schema:
+    type: object
+    properties:
+      github_evidence_attempts:
+        type: integer
+        minimum: 0
+      cluster_map_attempts:
+        type: integer
+        minimum: 0
+  initial:
+    github_evidence_attempts: "0"
+    cluster_map_attempts: "0"
 start:
   goto: [github_evidence]
 steps:
@@ -28,13 +41,16 @@ steps:
       HelmReleases, and deploy workflows. Extract release-name candidates,
       namespace candidates, cluster hints, image tags, and the last deploy
       commit/run.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [github_evidence_passed]
   - id: cluster_map
@@ -44,13 +60,16 @@ steps:
       helm-release-discovery for `{{ .Input.service }}`: helm ls/get values/get
       manifest to confirm the release, resolve selectors to actual pods, and
       compare running image tags with what GitHub says was deployed.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [cluster_map_passed]
   - id: report
@@ -83,6 +102,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [cluster_map]
+        - id: retry
+          when: state.github_evidence_attempts < 1
+          set:
+            github_evidence_attempts: state.github_evidence_attempts + 1
+          goto: [github_evidence]
         - id: give_up
           default: true
           fail:
@@ -101,6 +125,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [report]
+        - id: retry
+          when: state.cluster_map_attempts < 1
+          set:
+            cluster_map_attempts: state.cluster_map_attempts + 1
+          goto: [cluster_map]
         - id: give_up
           default: true
           fail:

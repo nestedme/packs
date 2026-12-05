@@ -1,6 +1,6 @@
 apiVersion: nested.ai/pack/v1
 name: standard-debugger
-version: 0.3.0
+version: 0.3.1
 description: >-
   Standard Nested debugger agent capability pack: investigate production
   incidents across Jaeger traces, Kubernetes pod logs, Helm releases, and
@@ -19,21 +19,24 @@ compat:
   agentMin: "0.0.0"
 env:
   - name: TELEPORT_BOT_TOKEN
-    required: true
+    required: false
     description: >-
-      Teleport Machine ID bot join token (join method: token). The bot role
-      must allow listing/reading nodes, apps, kube clusters, and DBs. Bind as
-      a deploy secret.
+      Teleport Machine ID bot join token (join method: token). Needed when
+      clusters, apps, or Jaeger sit behind Teleport; bind it together with
+      TELEPORT_PROXY. Without Teleport, bind KUBECONFIG or run the agent with
+      in-cluster access. The bot role must allow listing/reading nodes, apps,
+      kube clusters, and DBs. Bind as a deploy secret.
   - name: TELEPORT_PROXY
-    required: true
+    required: false
     description: >-
       Teleport Proxy Service address as host:port (e.g.
-      teleport.example.com:443). Not secret, but required for tbot/tsh.
+      teleport.example.com:443). Needed together with TELEPORT_BOT_TOKEN.
   - name: GH_TOKEN
-    required: true
+    required: false
     description: >-
       GitHub token (classic `repo` scope or fine-grained with contents/code
-      search read) used by the gh CLI to find deployment evidence. Bind as a
+      search read) used by the gh CLI to find deployment evidence. Without
+      it, the GitHub evidence steps report the missing binding. Bind as a
       deploy secret.
   - name: JAEGER_URL
     required: false

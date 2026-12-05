@@ -20,9 +20,11 @@ this first; every other debugging skill depends on it.
 | `TELEPORT_PROXY` | Proxy Service address, `host:port` (e.g. `teleport.example.com:443`). |
 | `TELEPORT_KUBE_CLUSTER` | Optional default kube cluster for `tsh kube login`. |
 
-If `TELEPORT_BOT_TOKEN` or `TELEPORT_PROXY` is unset, stop and tell the
-operator to bind the pack's secret/env requirements on the deployment. Do not
-probe or guess credentials.
+If `TELEPORT_BOT_TOKEN` or `TELEPORT_PROXY` is unset, Teleport is not
+configured for this deployment. For Kubernetes, use `KUBECONFIG` or the pod's
+in-cluster credentials instead (`kubectl auth can-i list pods -A`). Stop and
+tell the operator to bind the Teleport variables only when the target is
+reachable only through Teleport. Do not probe or guess credentials.
 
 ## Step 1 — Mint the bot identity (Machine ID, one-shot)
 

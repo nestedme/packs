@@ -1,7 +1,7 @@
 schema: 2
 name: document-create
 title: Create a document
-version: 2.0.0
+version: 2.1.0
 description: |-
   Use this formula to produce a structured long-form document — report,
   proposal, whitepaper, decision doc, or internal communication — from
@@ -23,6 +23,31 @@ input:
     source:
       type: string
       description: Paths, URLs, or repos to mine for material (defaults to the current workspace)
+state:
+  schema:
+    type: object
+    properties:
+      gather_attempts:
+        type: integer
+        minimum: 0
+      outline_attempts:
+        type: integer
+        minimum: 0
+      draft_attempts:
+        type: integer
+        minimum: 0
+      edit_attempts:
+        type: integer
+        minimum: 0
+      export_attempts:
+        type: integer
+        minimum: 0
+  initial:
+    gather_attempts: "0"
+    outline_attempts: "0"
+    draft_attempts: "0"
+    edit_attempts: "0"
+    export_attempts: "0"
 start:
   goto: [gather]
 steps:
@@ -34,13 +59,16 @@ steps:
       workspace). Extract facts, decisions, numbers, and open questions with
       citations. Reconcile conflicting sources and flag discrepancies.
       Never invent data — mark gaps as TBD.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [gather_passed]
   - id: outline
@@ -52,13 +80,16 @@ steps:
       recommendation -> risks; RFC: problem -> options -> trade-offs ->
       decision; internal comms: use the internal-comms skill format).
       Delegate to the content-documentation-writer subagent when available.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [outline_passed]
   - id: draft
@@ -68,13 +99,16 @@ steps:
       summary (5 sentences max). Use tables for comparisons/status, prose for
       reasoning. Define every acronym at first use. Apply the typography
       skill. Keep the register matched to {{ .Input.audience }}.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [draft_passed]
   - id: edit
@@ -84,13 +118,16 @@ steps:
       clarity -> brevity -> voice -> mechanics (typography skill rules).
       Produce the edited document plus an edit report (must-fix vs consider).
       Target 15-30% word reduction from the first draft.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [edit_passed]
   - id: export
@@ -101,13 +138,16 @@ steps:
       footer) for docx; the pdf skill or LibreOffice conversion for pdf;
       clean markdown otherwise. Verify the output (re-open the file, check
       structure/page count) and report the file path(s).
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [export_passed]
   - id: approve
@@ -139,6 +179,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [outline]
+        - id: retry
+          when: state.gather_attempts < 1
+          set:
+            gather_attempts: state.gather_attempts + 1
+          goto: [gather]
         - id: give_up
           default: true
           fail:
@@ -157,6 +202,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [draft]
+        - id: retry
+          when: state.outline_attempts < 1
+          set:
+            outline_attempts: state.outline_attempts + 1
+          goto: [outline]
         - id: give_up
           default: true
           fail:
@@ -175,6 +225,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [edit]
+        - id: retry
+          when: state.draft_attempts < 1
+          set:
+            draft_attempts: state.draft_attempts + 1
+          goto: [draft]
         - id: give_up
           default: true
           fail:
@@ -193,6 +248,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [export]
+        - id: retry
+          when: state.edit_attempts < 1
+          set:
+            edit_attempts: state.edit_attempts + 1
+          goto: [edit]
         - id: give_up
           default: true
           fail:
@@ -211,6 +271,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [approve]
+        - id: retry
+          when: state.export_attempts < 1
+          set:
+            export_attempts: state.export_attempts + 1
+          goto: [export]
         - id: give_up
           default: true
           fail:

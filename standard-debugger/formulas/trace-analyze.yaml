@@ -1,7 +1,7 @@
 schema: 2
 name: trace-analyze
 title: Analyze a trace
-version: 2.0.0
+version: 2.1.0
 description: |-
   Use this formula to analyze Jaeger traces for a service — by trace ID or by
   searching the incident window — and identify the failing or slow span.
@@ -21,6 +21,19 @@ input:
     lookback:
       type: string
       description: Search window, e.g. 1h, 30m (default 1h)
+state:
+  schema:
+    type: object
+    properties:
+      fetch_attempts:
+        type: integer
+        minimum: 0
+      analyze_attempts:
+        type: integer
+        minimum: 0
+  initial:
+    fetch_attempts: "0"
+    analyze_attempts: "0"
 start:
   goto: [fetch]
 steps:
@@ -33,13 +46,16 @@ steps:
       (operation `{{ .Input.operation }}`, lookback `{{ .Input.lookback }}`, default 1h) with
       error=true and a minDuration filter; collect 3–5 representative trace
       IDs and fetch them.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [fetch_passed]
   - id: analyze
@@ -49,13 +65,16 @@ steps:
       duration, error flag), map process tags to pod/host, and read the
       failing span's logs. Identify the first span that errors or dominates
       wall time.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [analyze_passed]
   - id: report
@@ -88,6 +107,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [analyze]
+        - id: retry
+          when: state.fetch_attempts < 1
+          set:
+            fetch_attempts: state.fetch_attempts + 1
+          goto: [fetch]
         - id: give_up
           default: true
           fail:
@@ -106,6 +130,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [report]
+        - id: retry
+          when: state.analyze_attempts < 1
+          set:
+            analyze_attempts: state.analyze_attempts + 1
+          goto: [analyze]
         - id: give_up
           default: true
           fail:

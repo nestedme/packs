@@ -5,7 +5,8 @@ deployment should run n8n; the agent image does not start it.
 
 On each boot the agent:
 
-1. Runs `setup/install-n8n.sh` once (`npm install -g n8n`, skipped after success).
+1. Runs `setup/install-n8n.sh` once (`npm install -g n8n@2.49.9`, skipped after
+   success). `N8N_INSTALL_VERSION` selects another exact version.
 2. Runs `services/start.sh` every boot: n8n on `127.0.0.1:5678`, owner bootstrap,
    and an instance MCP API key. n8n listens only on loopback
    (`N8N_LISTEN_ADDRESS`, default `127.0.0.1`).

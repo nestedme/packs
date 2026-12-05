@@ -4,7 +4,12 @@
 set -euo pipefail
 
 KUSTOMIZE_INSTALL_PREFIX="${KUSTOMIZE_INSTALL_PREFIX:-${HOME}/.local}"
-KUSTOMIZE_RELEASES_API="${KUSTOMIZE_RELEASES_API:-https://api.github.com/repos/kubernetes-sigs/kustomize/releases/latest}"
+# Pinned release. Override KUSTOMIZE_VERSION only when needed: the default
+# version uses the SHA-256 digests below; an override must pass the official
+# checksums.txt of that release (or KUSTOMIZE_SHA256), else the install fails.
+KUSTOMIZE_DEFAULT_VERSION="v5.8.3"
+KUSTOMIZE_SHA256_LINUX_AMD64="cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61"
+KUSTOMIZE_SHA256_LINUX_ARM64="9867b76482cfc6d25b546abc1d2b5a32bd137505aba640649b4b378f64f6d68f"
 
 log() {
   printf '%s\n' "install-kustomize: $*"
@@ -81,34 +86,43 @@ file_sha256() {
 
 resolve_version() {
   # Prints the kustomize version including the leading "v" (asset name form).
-  local raw tag
-  if [[ -n "${KUSTOMIZE_VERSION:-}" ]]; then
-    raw="${KUSTOMIZE_VERSION}"
-    raw="${raw#kustomize/}"
-    case "${raw}" in
-      v*) printf '%s\n' "${raw}" ;;
-      *) printf 'v%s\n' "${raw}" ;;
-    esac
-    return 0
-  fi
+  local raw="${KUSTOMIZE_VERSION:-${KUSTOMIZE_DEFAULT_VERSION}}"
+  raw="${raw#kustomize/}"
+  case "${raw}" in
+    v*) printf '%s\n' "${raw}" ;;
+    *) printf 'v%s\n' "${raw}" ;;
+  esac
+}
 
-  tag="$(
-    curl -fsSL "${KUSTOMIZE_RELEASES_API}" |
-      sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\(kustomize\/v[^"]*\)".*/\1/p' |
-      head -n 1
-  )" || return 1
-  [[ -n "${tag}" ]] || return 1
-  printf '%s\n' "${tag#kustomize/}"
+is_sha256() {
+  [[ "$1" =~ ^[0-9a-f]{64}$ ]]
+}
+
+# Prints the expected digest: KUSTOMIZE_SHA256, else the pinned digest for
+# the default version, else the entry in the release's official checksums.txt.
+expected_sha256() {
+  local ver="$1" os="$2" arch="$3" asset="$4" sum_url="$5" want=""
+  if [[ -n "${KUSTOMIZE_SHA256:-}" ]]; then
+    want="${KUSTOMIZE_SHA256}"
+  elif [[ "${ver}" == "${KUSTOMIZE_DEFAULT_VERSION}" && "${os}" == "linux" ]]; then
+    case "${arch}" in
+      amd64) want="${KUSTOMIZE_SHA256_LINUX_AMD64}" ;;
+      arm64) want="${KUSTOMIZE_SHA256_LINUX_ARM64}" ;;
+    esac
+  fi
+  if [[ -z "${want}" ]]; then
+    want="$(curl -fsSL --connect-timeout 10 --max-time 60 "${sum_url}" 2>/dev/null |
+      awk -v asset="${asset}" '$2 == asset { print $1; exit }' || true)"
+  fi
+  is_sha256 "${want}" || return 1
+  printf '%s\n' "${want}"
 }
 
 install_from_release() {
   local os arch ver asset url sum_url tmpdir bin_dir want got
 
   read -r os arch <<<"$(detect_platform)" || return 1
-  ver="$(resolve_version)" || {
-    log "failed to resolve latest kustomize version from ${KUSTOMIZE_RELEASES_API}"
-    return 1
-  }
+  ver="$(resolve_version)"
 
   asset="kustomize_${ver}_${os}_${arch}.tar.gz"
   url="https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${ver}/${asset}"
@@ -120,25 +134,24 @@ install_from_release() {
   # shellcheck disable=SC2064
   trap "rm -rf '${tmpdir}'" RETURN
 
-  curl -fsSL "${url}" -o "${tmpdir}/${asset}" || {
+  curl -fsSL --connect-timeout 10 --max-time 300 "${url}" -o "${tmpdir}/${asset}" || {
     log "download failed: ${url}"
     return 1
   }
 
-  if curl -fsSL "${sum_url}" -o "${tmpdir}/checksums.txt"; then
-    want="$(awk -v asset="${asset}" '$2 == asset { print $1; exit }' "${tmpdir}/checksums.txt")"
-    if [[ -n "${want}" ]]; then
-      got="$(file_sha256 "${tmpdir}/${asset}")" || got="${want}"
-      [[ "${got}" == "${want}" ]] || {
-        log "sha256 mismatch for ${asset} (want ${want}, got ${got})"
-        return 1
-      }
-    else
-      log "warning: checksums.txt has no entry for ${asset}; continuing without verification"
-    fi
-  else
-    log "warning: could not fetch kustomize checksums; continuing without verification"
-  fi
+  # Fail closed: an archive that cannot be checked is never installed.
+  want="$(expected_sha256 "${ver}" "${os}" "${arch}" "${asset}" "${sum_url}")" || {
+    log "no valid sha256 for ${asset}; refusing an unverified download (set KUSTOMIZE_SHA256)"
+    return 1
+  }
+  got="$(file_sha256 "${tmpdir}/${asset}")" || {
+    log "sha256sum and shasum are missing; refusing an unverified download"
+    return 1
+  }
+  [[ "${got}" == "${want}" ]] || {
+    log "sha256 mismatch for ${asset} (want ${want}, got ${got})"
+    return 1
+  }
 
   tar -xzf "${tmpdir}/${asset}" -C "${tmpdir}" || {
     log "extract failed: ${asset}"

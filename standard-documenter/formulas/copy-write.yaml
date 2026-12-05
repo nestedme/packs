@@ -1,7 +1,7 @@
 schema: 2
 name: copy-write
 title: Write copy
-version: 2.0.0
+version: 2.1.0
 description: |-
   Use this formula to write or refresh marketing copy — homepage, landing
   page, feature page, pricing, launch announcement — from product context,
@@ -23,6 +23,23 @@ input:
       type: string
       description: Deliverable file format
       default: markdown
+state:
+  schema:
+    type: object
+    properties:
+      context_attempts:
+        type: integer
+        minimum: 0
+      headlines_attempts:
+        type: integer
+        minimum: 0
+      draft_attempts:
+        type: integer
+        minimum: 0
+  initial:
+    context_attempts: "0"
+    headlines_attempts: "0"
+    draft_attempts: "0"
 start:
   goto: [context]
 steps:
@@ -36,13 +53,16 @@ steps:
       value proposition sentence, 3 supporting pillars, proof per pillar, and
       a tone definition (3 adjectives + we-say/we-never-say pairs).
       Delegate to the content-copywriter subagent when available.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [context_passed]
   - id: headlines
@@ -52,13 +72,16 @@ steps:
       each from a different angle (outcome, pain, social proof, contrarian,
       how-it-works). Apply the copywriting skill frameworks (PAS, AIDA, FAB).
       Recommend one with a one-line rationale.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [headlines_passed]
   - id: draft
@@ -69,13 +92,16 @@ steps:
       hints, error states). Benefits before features, concrete numbers over
       adjectives, active voice, second person. Apply the typography skill.
       Never invent quotes or metrics — mark gaps as TBD.
+
+      If this visit is a retry after a failed check, fix only the gaps the
+      check reported. Do not start over.
     output:
       type: object
       required: [summary]
       properties:
         summary:
           type: string
-    maxVisits: 1
+    maxVisits: 2
     then:
       goto: [draft_passed]
   - id: edit
@@ -110,6 +136,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [headlines]
+        - id: retry
+          when: state.context_attempts < 1
+          set:
+            context_attempts: state.context_attempts + 1
+          goto: [context]
         - id: give_up
           default: true
           fail:
@@ -128,6 +159,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [draft]
+        - id: retry
+          when: state.headlines_attempts < 1
+          set:
+            headlines_attempts: state.headlines_attempts + 1
+          goto: [headlines]
         - id: give_up
           default: true
           fail:
@@ -146,6 +182,11 @@ gates:
         - id: pass
           when: answers.pass
           goto: [edit]
+        - id: retry
+          when: state.draft_attempts < 1
+          set:
+            draft_attempts: state.draft_attempts + 1
+          goto: [draft]
         - id: give_up
           default: true
           fail:

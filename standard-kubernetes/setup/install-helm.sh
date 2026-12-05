@@ -4,7 +4,12 @@
 set -euo pipefail
 
 HELM_INSTALL_PREFIX="${HELM_INSTALL_PREFIX:-${HOME}/.local}"
-HELM_RELEASES_API="${HELM_RELEASES_API:-https://api.github.com/repos/helm/helm/releases/latest}"
+# Pinned release. Override HELM_VERSION only when needed: the default version
+# uses the SHA-256 digests below; an override must pass the official
+# get.helm.sh digest (or HELM_SHA256), else the install fails.
+HELM_DEFAULT_VERSION="v3.22.1"
+HELM_SHA256_LINUX_AMD64="896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea"
+HELM_SHA256_LINUX_ARM64="4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d"
 
 log() {
   printf '%s\n' "install-helm: $*"
@@ -71,32 +76,50 @@ detect_platform() {
 
 resolve_version() {
   # Prints the helm tag including the leading "v" (get.helm.sh URL form).
-  if [[ -n "${HELM_VERSION:-}" ]]; then
-    case "${HELM_VERSION}" in
-      v*) printf '%s\n' "${HELM_VERSION}" ;;
-      *) printf 'v%s\n' "${HELM_VERSION}" ;;
-    esac
-    return 0
-  fi
+  local version="${HELM_VERSION:-${HELM_DEFAULT_VERSION}}"
+  case "${version}" in
+    v*) printf '%s\n' "${version}" ;;
+    *) printf 'v%s\n' "${version}" ;;
+  esac
+}
 
-  local tag
-  tag="$(
-    curl -fsSL "${HELM_RELEASES_API}" |
-      sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\(v[^"]*\)".*/\1/p' |
-      head -n 1
-  )" || return 1
-  [[ -n "${tag}" ]] || return 1
-  printf '%s\n' "${tag}"
+is_sha256() {
+  [[ "$1" =~ ^[0-9a-f]{64}$ ]]
+}
+
+file_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  else
+    return 1
+  fi
+}
+
+# Prints the expected digest: HELM_SHA256, else the pinned digest for the
+# default version, else the official digest next to the release asset.
+expected_sha256() {
+  local tag="$1" os="$2" arch="$3" sum_url="$4" want=""
+  if [[ -n "${HELM_SHA256:-}" ]]; then
+    want="${HELM_SHA256}"
+  elif [[ "${tag}" == "${HELM_DEFAULT_VERSION}" && "${os}" == "linux" ]]; then
+    case "${arch}" in
+      amd64) want="${HELM_SHA256_LINUX_AMD64}" ;;
+      arm64) want="${HELM_SHA256_LINUX_ARM64}" ;;
+    esac
+  else
+    want="$(curl -fsSL --connect-timeout 10 --max-time 60 "${sum_url}" 2>/dev/null | cut -d' ' -f1 || true)"
+  fi
+  is_sha256 "${want}" || return 1
+  printf '%s\n' "${want}"
 }
 
 install_from_release() {
   local os arch tag asset url sum_url tmpdir bin_dir want got
 
   read -r os arch <<<"$(detect_platform)" || return 1
-  tag="$(resolve_version)" || {
-    log "failed to resolve latest helm release tag from ${HELM_RELEASES_API}"
-    return 1
-  }
+  tag="$(resolve_version)"
 
   asset="helm-${tag}-${os}-${arch}.tar.gz"
   url="https://get.helm.sh/${asset}"
@@ -108,26 +131,24 @@ install_from_release() {
   # shellcheck disable=SC2064
   trap "rm -rf '${tmpdir}'" RETURN
 
-  curl -fsSL "${url}" -o "${tmpdir}/${asset}" || {
+  curl -fsSL --connect-timeout 10 --max-time 300 "${url}" -o "${tmpdir}/${asset}" || {
     log "download failed: ${url}"
     return 1
   }
 
-  if want="$(curl -fsSL "${sum_url}" 2>/dev/null | cut -d' ' -f1)" && [[ -n "${want}" ]]; then
-    if command -v sha256sum >/dev/null 2>&1; then
-      got="$(sha256sum "${tmpdir}/${asset}" | cut -d' ' -f1)"
-    elif command -v shasum >/dev/null 2>&1; then
-      got="$(shasum -a 256 "${tmpdir}/${asset}" | cut -d' ' -f1)"
-    else
-      got="${want}"
-    fi
-    [[ "${got}" == "${want}" ]] || {
-      log "sha256 mismatch for ${asset} (want ${want}, got ${got})"
-      return 1
-    }
-  else
-    log "warning: could not fetch helm sha256; continuing without verification"
-  fi
+  # Fail closed: an archive that cannot be checked is never installed.
+  want="$(expected_sha256 "${tag}" "${os}" "${arch}" "${sum_url}")" || {
+    log "no valid sha256 for ${asset}; refusing an unverified download (set HELM_SHA256)"
+    return 1
+  }
+  got="$(file_sha256 "${tmpdir}/${asset}")" || {
+    log "sha256sum and shasum are missing; refusing an unverified download"
+    return 1
+  }
+  [[ "${got}" == "${want}" ]] || {
+    log "sha256 mismatch for ${asset} (want ${want}, got ${got})"
+    return 1
+  }
 
   tar -xzf "${tmpdir}/${asset}" -C "${tmpdir}" || {
     log "extract failed: ${asset}"

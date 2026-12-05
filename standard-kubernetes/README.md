@@ -5,7 +5,7 @@ Tools an agent needs to work on a Kubernetes cluster:
 - **MCP server `kubernetes`** — [kubernetes-mcp-server](https://github.com/containers/kubernetes-mcp-server) (API-native resources, pods, logs, exec, and Helm install/list/uninstall)
 - **`kubectl`**, **`helm`**, **`kustomize`**, **`jq`**
 
-`kubectl`, `helm`, `kustomize`, and the MCP server read `KUBECONFIG`. A path is used as-is. Kubeconfig text is saved to `~/.kube/config` and then used. When `KUBECONFIG` is empty, the CLIs use `~/.kube/config` and the MCP server uses that file or the pod service account. The MCP server does not wrap the CLIs.
+`kubectl`, `helm`, `kustomize`, and the MCP server read `KUBECONFIG`. A path is used as-is. Kubeconfig text is saved to `~/.kube/config` and then used. The file is written again only when the text changes, so local edits such as `kubectl config use-context` stay. When `KUBECONFIG` is empty, the CLIs use `~/.kube/config` and the MCP server uses that file or the pod service account. The MCP server does not wrap the CLIs.
 
 Default MCP toolsets are `core`, `config`, and `helm`. Helm upgrades, rollouts, diffs, and Kustomize builds stay on the CLIs. Skill `kubernetes` says which tool to use.
 

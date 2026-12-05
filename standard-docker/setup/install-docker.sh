@@ -21,6 +21,63 @@ as_root() {
   fi
 }
 
+# Prints "<distro> <codename>" for the download.docker.com apt repository,
+# read from an os-release file. Docker publishes separate repositories for
+# Ubuntu and Debian; a Debian codename does not exist in the Ubuntu one.
+docker_repo() {
+  local file="${1:-/etc/os-release}"
+  local ID="" ID_LIKE="" VERSION_CODENAME="" UBUNTU_CODENAME=""
+
+  [[ -r "${file}" ]] || return 1
+  # shellcheck disable=SC1090
+  . "${file}"
+
+  case "${ID}" in
+    ubuntu|debian)
+      [[ -n "${VERSION_CODENAME}" ]] || return 1
+      printf '%s %s\n' "${ID}" "${VERSION_CODENAME}"
+      return 0
+      ;;
+  esac
+  # Derivatives: Ubuntu-based images set UBUNTU_CODENAME.
+  if [[ " ${ID_LIKE} " == *" ubuntu "* && -n "${UBUNTU_CODENAME}" ]]; then
+    printf 'ubuntu %s\n' "${UBUNTU_CODENAME}"
+    return 0
+  fi
+  if [[ " ${ID_LIKE} " == *" debian "* && -n "${VERSION_CODENAME}" ]]; then
+    printf 'debian %s\n' "${VERSION_CODENAME}"
+    return 0
+  fi
+  return 1
+}
+
+self_test() {
+  local dir got
+  dir="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '${dir}'" RETURN
+
+  printf 'ID=ubuntu\nVERSION_CODENAME=noble\n' >"${dir}/ubuntu"
+  printf 'ID=debian\nVERSION_CODENAME=trixie\n' >"${dir}/debian"
+  printf 'ID=linuxmint\nID_LIKE="ubuntu debian"\nVERSION_CODENAME=wilma\nUBUNTU_CODENAME=noble\n' >"${dir}/mint"
+  printf 'ID=raspbian\nID_LIKE=debian\nVERSION_CODENAME=bookworm\n' >"${dir}/raspbian"
+  printf 'ID=alpine\n' >"${dir}/alpine"
+  printf 'ID=debian\n' >"${dir}/nocodename"
+
+  got="$(docker_repo "${dir}/ubuntu")"; [[ "${got}" == "ubuntu noble" ]] || die "ubuntu: ${got}"
+  got="$(docker_repo "${dir}/debian")"; [[ "${got}" == "debian trixie" ]] || die "debian: ${got}"
+  got="$(docker_repo "${dir}/mint")"; [[ "${got}" == "ubuntu noble" ]] || die "mint: ${got}"
+  got="$(docker_repo "${dir}/raspbian")"; [[ "${got}" == "debian bookworm" ]] || die "raspbian: ${got}"
+  if docker_repo "${dir}/alpine" >/dev/null; then die "alpine must be refused"; fi
+  if docker_repo "${dir}/nocodename" >/dev/null; then die "missing codename must be refused"; fi
+  log "self-test ok"
+}
+
+if [[ "${1:-}" == "--self-test" ]]; then
+  self_test
+  exit 0
+fi
+
 if command -v docker >/dev/null 2>&1 && command -v dockerd >/dev/null 2>&1; then
   log "docker already installed ($(docker --version 2>/dev/null || echo docker))"
   exit 0
@@ -44,14 +101,14 @@ case "${arch}" in
 esac
 
 [[ -r /etc/os-release ]] || die "/etc/os-release is missing"
-# shellcheck disable=SC1091
-. /etc/os-release
-[[ -n "${VERSION_CODENAME:-}" ]] || die "VERSION_CODENAME is missing from /etc/os-release"
+repo="$(docker_repo /etc/os-release)" ||
+  die "no Docker CE apt repository for this OS (need Ubuntu, Debian, or a derivative with a codename in /etc/os-release)"
+read -r distro codename <<<"${repo}"
 
 command -v sudo >/dev/null 2>&1 || [[ "$(id -u)" -eq 0 ]] || die "sudo is required to install Docker CE"
 export DEBIAN_FRONTEND=noninteractive
 
-log "installing Docker CE (${VERSION_CODENAME}/${arch})"
+log "installing Docker CE (${distro} ${codename}/${arch})"
 
 as_root tee /usr/sbin/policy-rc.d >/dev/null <<'EOF'
 #!/bin/sh
@@ -70,10 +127,10 @@ as_root apt-get install -y --no-install-recommends \
 
 as_root install -m 0755 -d /etc/apt/keyrings
 as_root rm -f /etc/apt/keyrings/docker.gpg
-curl -fsSL https://download.docker.com/linux/ubuntu/gpg | as_root gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+curl -fsSL "https://download.docker.com/linux/${distro}/gpg" | as_root gpg --dearmor -o /etc/apt/keyrings/docker.gpg
 as_root chmod a+r /etc/apt/keyrings/docker.gpg
 
-echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" |
+echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/${distro} ${codename} stable" |
   as_root tee /etc/apt/sources.list.d/docker.list >/dev/null
 
 as_root apt-get update

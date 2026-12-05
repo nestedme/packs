@@ -169,16 +169,20 @@ Step 2, from before that directory change.
 
 **If `GIT_DIR == GIT_COMMON`:** Normal repo, no worktree to clean up. Done.
 
-**If `WORKTREE_PATH` is under `.worktrees/` or `worktrees/`:** Superpowers
-created this worktree — we own cleanup:
+**If `$GIT_DIR/nested-skill-created` exists:** the `using-git-worktrees`
+skill created this worktree, so this skill owns its cleanup:
 
 ```bash
-git worktree remove "$WORKTREE_PATH"
-git worktree prune  # Self-healing: clean up any stale registrations
+if [ -f "$GIT_DIR/nested-skill-created" ]; then
+  git worktree remove "$WORKTREE_PATH"
+  git worktree prune  # Self-healing: clean up any stale registrations
+fi
 ```
 
 **Otherwise:** The host environment owns this workspace — leave it in
-place. If your platform provides a workspace-exit tool, use it.
+place. Do not decide by the path: Nested and other hosts also put their
+checkouts under directories named `worktrees/`. If your platform provides a
+workspace-exit tool, use it.
 
 ## Quick Reference
 
@@ -198,7 +202,8 @@ place. If your platform provides a workspace-exit tool, use it.
 | "They seem done with this feature — I'll offer to discard it" | The menu is complete as written. Discard happens only when your human partner asks for it in so many words. |
 | "'Yeah, get rid of it' counts as confirmation" | Only the typed word `discard` authorizes deletion. |
 | "The PR is up, so the worktree is clutter now" | PR feedback gets fixed in that worktree. It stays until the work lands. |
-| "This other worktree looks stale — I'll clean it too" | Clean up only worktrees under `.worktrees/` or `worktrees/`. Everything else belongs to the host. |
+| "This other worktree looks stale — I'll clean it too" | Clean up only the current worktree, and only when it has the `nested-skill-created` marker. Everything else belongs to the host. |
+| "It is under `worktrees/`, so we made it" | The path proves nothing. Nested task checkouts live under `worktrees/` too. Only the marker proves this skill created it. |
 | "The merged-result failure is probably flaky" | A failing merged result stops everything. Branch and worktree stay put while you investigate. |
 | "The base branch is obviously main" | Confirm the fork point or ask. Merging into the wrong base is expensive to undo. |
 | "The push was rejected — force-push will fix it" | A rejected push means the remote moved. Investigate; force-push only on your human partner's explicit request. |

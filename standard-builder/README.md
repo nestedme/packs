@@ -75,7 +75,10 @@ Pinned toolchain (override with `GO_VERSION` only when debugging):
    `*.sha256` URLs return HTML, not a digest). Primary URL is
    `dl.google.com/go`. A transfer that stalls or resets is retried, then
    fetched from `mirrors.aliyun.com/golang` (same bytes; override or clear
-   with `GO_DIST_FALLBACKS`)
+   with `GO_DIST_FALLBACKS`). The expected digest never comes from a mirror.
+   With a `GO_VERSION` override, the digest comes from
+   `dl.google.com/go/<asset>.sha256`. When no valid digest is available, the
+   install fails; it never installs an unverified archive.
 3. Puts `GOROOT/bin` and `GOPATH/bin` (`~/go/bin`) on `PATH`
 
 ### `install-ronyup.sh`

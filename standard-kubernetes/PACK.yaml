@@ -1,6 +1,6 @@
 apiVersion: nested.ai/pack/v1
 name: standard-kubernetes
-version: 0.1.1
+version: 0.1.2
 description: >-
   Kubernetes capability pack for an agent: the Kubernetes MCP server plus
   kubectl, helm, kustomize, and jq. Cluster access comes from KUBECONFIG

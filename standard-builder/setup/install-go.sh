@@ -172,9 +172,10 @@ verify_download() {
   local sum_url="$3"
   local want got
 
+  # Fail closed: an archive that cannot be checked is never installed.
   if ! want="$(resolve_sha256 "${asset}" "${sum_url}")"; then
-    log "warning: could not fetch a valid sha256 for ${asset}; continuing without verification"
-    return 0
+    log "no valid sha256 for ${asset}; refusing an unverified download"
+    return 1
   fi
 
   if command -v sha256sum >/dev/null 2>&1; then
@@ -182,7 +183,8 @@ verify_download() {
   elif command -v shasum >/dev/null 2>&1; then
     got="$(shasum -a 256 "${file}" | awk '{print $1}')"
   else
-    got="${want}"
+    log "sha256sum and shasum are missing; refusing an unverified download"
+    return 1
   fi
 
   [[ "${got}" == "${want}" ]] || {
@@ -242,7 +244,9 @@ install_from_release() {
   while IFS= read -r base; do
     [[ -n "${base}" ]] || continue
     url="${base%/}/${asset}"
-    sum_url="${url}.sha256"
+    # The checksum always comes from the official base, never from a mirror,
+    # so a mirror cannot supply both the archive and its expected digest.
+    sum_url="${GO_DIST_BASE%/}/${asset}.sha256"
     log "downloading ${asset} from ${base}"
     if ! download_url "${url}" "${tmpdir}/${asset}"; then
       log "download failed: ${url}"

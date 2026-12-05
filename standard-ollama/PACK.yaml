@@ -1,6 +1,6 @@
 apiVersion: nested.ai/pack/v1
 name: standard-ollama
-version: 0.1.0
+version: 0.1.1
 description: >-
   Local Ollama runtime for the agent. Installs the CLI, starts ollama serve
   on loopback at every boot, and pulls a small default model.

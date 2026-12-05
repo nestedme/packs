@@ -11,6 +11,7 @@ This pack installs Ollama and starts it on loopback at every agent boot.
 
 - **Base URL:** `http://127.0.0.1:11434` (override with `OLLAMA_HOST`, which is `host:port`)
 - **Default model:** `smollm2:135m` (override with `OLLAMA_MODEL`; empty skips the pull)
+- **First pull:** the boot service pulls the model in the background. Check `/api/tags` (or `ollama list`) before the first call. While the pull runs, the model is missing; the log is `ollama-pull.log` next to the model store.
 - **Model store:** `/nested/ollama/models` when `/nested` is writable, otherwise `~/.nested/ollama/models`
 
 Talk to the Ollama HTTP API on that base URL (`/api/generate`, `/api/chat`, `/api/tags`). Do not assume a cloud LLM credential exists for the same job.

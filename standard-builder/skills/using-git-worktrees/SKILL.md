@@ -94,8 +94,16 @@ git check-ignore -q .worktrees 2>/dev/null || git check-ignore -q worktrees 2>/d
 path="$LOCATION/$BRANCH_NAME"
 
 git worktree add "$path" -b "$BRANCH_NAME"
+# Record that this skill created the worktree. The marker lives in the
+# worktree's private git directory (.git/worktrees/<name>/), never in the
+# working tree, and git deletes it with the worktree.
+touch "$(git -C "$path" rev-parse --absolute-git-dir)/nested-skill-created"
 cd "$path"
 ```
+
+Only a worktree with this marker may be removed later by
+`finishing-a-development-branch`. A worktree the host created (for example a
+Nested task checkout) has no marker and is never removed by a skill.
 
 **Sandbox fallback:** If `git worktree add` fails with a permission error (sandbox denial), tell the user the sandbox blocked worktree creation and you're working in the current directory instead. Then run setup and baseline tests in place.
 

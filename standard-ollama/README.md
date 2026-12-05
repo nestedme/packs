@@ -7,7 +7,9 @@ On each boot the agent:
 
 1. Runs `setup/install-ollama.sh` once (skipped after a successful install).
 2. Runs `services/start.sh` every boot: `ollama serve` on `127.0.0.1:11434`,
-   then pulls `smollm2:135m` if it is missing.
+   then pulls `smollm2:135m` in the background if it is missing. The pull
+   does not hold up boot; its log is `ollama-pull.log` in the Ollama data
+   directory. A set but empty `OLLAMA_MODEL` skips the pull.
 
 A service that fails to become ready does not stop the agent. Bind
 `OLLAMA_HOST` or `OLLAMA_MODEL` as deployment env when the defaults are wrong.

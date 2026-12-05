@@ -98,14 +98,34 @@ kubeconfig_b64decode() {
   return 1
 }
 
+kubeconfig_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s\n' "$1" | sha256sum | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    printf '%s\n' "$1" | shasum -a 256 | cut -d' ' -f1
+  else
+    return 1
+  fi
+}
+
+# Writes the kubeconfig text to ~/.kube/config only when the text differs from
+# the text this helper wrote last time (recorded as a SHA-256 stamp). Without
+# the stamp check every kubectl call would replace the file, and changes such
+# as `kubectl config use-context` would be lost on the next call.
 kubeconfig_write() {
-  local body="$1" dir dest tmp
+  local body="$1" dir dest stamp tmp digest=""
 
   [[ -n "${HOME:-}" ]] || kubeconfig_die "HOME is not set"
   dir="${HOME}/.kube"
   dest="${dir}/config"
+  stamp="${dir}/.nested-kubeconfig.sha256"
   mkdir -p "${dir}"
   chmod 700 "${dir}"
+  if digest="$(kubeconfig_sha256 "${body}")" && [[ -n "${digest}" && -f "${dest}" && -f "${stamp}" ]] &&
+    [[ "$(cat "${stamp}" 2>/dev/null)" == "${digest}" ]]; then
+    export KUBECONFIG="${dest}"
+    return 0
+  fi
   tmp="$(mktemp "${dir}/config.XXXXXX")"
   if ! printf '%s\n' "${body}" >"${tmp}"; then
     rm -f "${tmp}"
@@ -113,6 +133,11 @@ kubeconfig_write() {
   fi
   chmod 600 "${tmp}"
   mv "${tmp}" "${dest}"
+  if [[ -n "${digest}" ]]; then
+    printf '%s\n' "${digest}" >"${stamp}" 2>/dev/null || true
+  else
+    rm -f "${stamp}"
+  fi
   export KUBECONFIG="${dest}"
 }
 
@@ -182,6 +207,7 @@ write_helper() {
     declare -f kubeconfig_looks_like
     declare -f kubeconfig_is_flattened_yaml
     declare -f kubeconfig_b64decode
+    declare -f kubeconfig_sha256
     declare -f kubeconfig_write
     declare -f prepare_kubeconfig
   } >"${KUBECONFIG_HELPER}"
@@ -330,11 +356,26 @@ EOF
 
   out="$(HOME="${home}" KUBECONFIG="${yaml}" "${home}/.local/bin/kubectl" get)"
   [[ "${out}" == "${home}/.kube/config"$'\n'"get" ]]
-  mode="$(stat -f '%OLp' "${home}/.kube/config" 2>/dev/null || stat -c '%a' "${home}/.kube/config")"
+  mode="$(stat -c '%a' "${home}/.kube/config" 2>/dev/null || stat -f '%OLp' "${home}/.kube/config")"
   [[ "${mode}" == "600" ]]
-  mode="$(stat -f '%OLp' "${home}/.kube" 2>/dev/null || stat -c '%a' "${home}/.kube")"
+  mode="$(stat -c '%a' "${home}/.kube" 2>/dev/null || stat -f '%OLp' "${home}/.kube")"
   [[ "${mode}" == "700" ]]
   grep -q 'clusters:' "${home}/.kube/config"
+
+  # Same text again: the file is not replaced, so local edits (for example
+  # `kubectl config use-context`) survive the next call.
+  printf '%s\n' '# edited by kubectl config use-context' >>"${home}/.kube/config"
+  out="$(HOME="${home}" KUBECONFIG="${yaml}" "${home}/.local/bin/kubectl" get)"
+  [[ "${out}" == "${home}/.kube/config"$'\n'"get" ]]
+  grep -q 'edited by kubectl config use-context' "${home}/.kube/config"
+
+  # Different text: the file is replaced.
+  out="$(HOME="${home}" KUBECONFIG="${yaml}"$'current-context: c\n' "${home}/.local/bin/kubectl" get)"
+  [[ "${out}" == "${home}/.kube/config"$'\n'"get" ]]
+  if grep -q 'edited by kubectl config use-context' "${home}/.kube/config"; then
+    die "changed KUBECONFIG text did not replace the file"
+  fi
+  grep -q 'current-context: c' "${home}/.kube/config"
 
   rm -f "${home}/.kube/config"
   out="$(HOME="${home}" KUBECONFIG="${b64}" "${home}/.local/bin/helm" list)"

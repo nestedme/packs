@@ -276,8 +276,11 @@ EOF
 [[ -n "${HOME:-}" ]] || die "HOME is not set"
 require_cmd curl
 require_cmd uname
-require_cmd jq
+# install-jq.sh puts jq in ~/.local/bin, which may not be on the agent's PATH
+# yet. Each setup script starts from the agent environment, so add the
+# directory before the check.
 ensure_path
+require_cmd jq
 ensure_path_profile
 install_binary
 write_wrapper

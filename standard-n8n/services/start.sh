@@ -14,6 +14,9 @@ if [[ -z "${NESTED_HOME}" || ! -w "${NESTED_HOME}" ]]; then
 fi
 
 N8N_HOST="${N8N_HOST:-127.0.0.1}"
+# N8N_HOST only sets the host name n8n puts in its URLs. The listen address is
+# N8N_LISTEN_ADDRESS, and n8n listens on every interface when it is unset.
+N8N_LISTEN_ADDRESS="${N8N_LISTEN_ADDRESS:-127.0.0.1}"
 N8N_PORT="${N8N_PORT:-5678}"
 N8N_URL="http://${N8N_HOST}:${N8N_PORT}"
 N8N_MCP_URL="${N8N_MCP_URL:-${N8N_URL}/mcp-server/http}"
@@ -32,6 +35,18 @@ N8N_LEGACY_ENCRYPTION_KEY="nested-agent-n8n-encryption-key"
 N8N_LEGACY_OWNER_PASSWORD="n8n-PASS1"
 
 N8N_STARTING_MARKER="n8n is starting up"
+
+# Private directory (mode 0700) for HTTP response bodies. Login and MCP key
+# responses hold credentials, so they never go to a shared /tmp path.
+N8N_TMP_DIR=""
+
+n8n_tmp_init() {
+  [[ -n "${N8N_TMP_DIR}" && -d "${N8N_TMP_DIR}" ]] && return 0
+  N8N_TMP_DIR="$(mktemp -d)" || return 1
+  chmod 700 "${N8N_TMP_DIR}" 2>/dev/null || true
+  # shellcheck disable=SC2064
+  trap "rm -rf '${N8N_TMP_DIR}'" EXIT
+}
 
 n8n_is_up() {
   curl -fsS --max-time 2 "${N8N_URL}/healthz" >/dev/null 2>&1
@@ -56,10 +71,10 @@ n8n_http_json() {
 
 n8n_rest_ready() {
   local code body
-  code="$(n8n_http_json /tmp/n8n-rest-ready.json \
+  code="$(n8n_http_json "${N8N_TMP_DIR}/n8n-rest-ready.json" \
     -X POST -H 'Content-Type: application/json' -d '{}' \
     "${N8N_URL}/rest/login")"
-  body="$(cat /tmp/n8n-rest-ready.json 2>/dev/null || true)"
+  body="$(cat "${N8N_TMP_DIR}/n8n-rest-ready.json" 2>/dev/null || true)"
 
   if n8n_body_still_starting "${body}"; then
     return 1
@@ -134,7 +149,9 @@ n8n_ensure_owner_password() {
   if [[ -e "${N8N_USER_FOLDER}/database.sqlite" ]]; then
     N8N_OWNER_PASSWORD="${N8N_LEGACY_OWNER_PASSWORD}"
   else
-    N8N_OWNER_PASSWORD="Nested-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+    # 128 random bits. The fixed "Nested1-" prefix meets n8n's password rule
+    # (one upper-case letter and one digit) for every random value.
+    N8N_OWNER_PASSWORD="Nested1-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
   fi
   n8n_write_secret_file "${file}" "${N8N_OWNER_PASSWORD}"
   export N8N_OWNER_PASSWORD
@@ -154,7 +171,7 @@ n8n_start_server() {
   n8n_ensure_encryption_key
   n8n_ensure_owner_password
 
-  export N8N_HOST N8N_PORT N8N_USER_FOLDER
+  export N8N_HOST N8N_PORT N8N_LISTEN_ADDRESS N8N_USER_FOLDER
   export N8N_DISABLE_UI="${N8N_DISABLE_UI:-false}"
   export N8N_MCP_MANAGED_BY_ENV="${N8N_MCP_MANAGED_BY_ENV:-true}"
   export N8N_MCP_ACCESS_ENABLED="${N8N_MCP_ACCESS_ENABLED:-true}"
@@ -234,7 +251,7 @@ n8n_bootstrap_mcp_token() {
 
   for _ in {1..30}; do
     auth_ok=0
-    setup_code="$(n8n_http_json /tmp/n8n-owner-setup.json \
+    setup_code="$(n8n_http_json "${N8N_TMP_DIR}/n8n-owner-setup.json" \
       -c "${cookie_jar}" -b "${cookie_jar}" \
       -H 'Content-Type: application/json' \
       -X POST "${N8N_URL}/rest/owner/setup" \
@@ -244,12 +261,12 @@ n8n_bootstrap_mcp_token() {
         --arg lastName "${N8N_OWNER_LAST_NAME}" \
         --arg password "${N8N_OWNER_PASSWORD}" \
         '{email:$email,firstName:$firstName,lastName:$lastName,password:$password}')")"
-    setup_body="$(cat /tmp/n8n-owner-setup.json 2>/dev/null || true)"
+    setup_body="$(cat "${N8N_TMP_DIR}/n8n-owner-setup.json" 2>/dev/null || true)"
 
     if [[ "${setup_code}" == "200" ]] && n8n_body_is_json "${setup_body}" && ! n8n_body_still_starting "${setup_body}"; then
       auth_ok=1
     else
-      login_code="$(n8n_http_json /tmp/n8n-login.json \
+      login_code="$(n8n_http_json "${N8N_TMP_DIR}/n8n-login.json" \
         -c "${cookie_jar}" -b "${cookie_jar}" \
         -H 'Content-Type: application/json' \
         -X POST "${N8N_URL}/rest/login" \
@@ -257,7 +274,7 @@ n8n_bootstrap_mcp_token() {
           --arg emailOrLdapLoginId "${N8N_OWNER_EMAIL}" \
           --arg password "${N8N_OWNER_PASSWORD}" \
           '{emailOrLdapLoginId:$emailOrLdapLoginId,password:$password}')")"
-      login_body="$(cat /tmp/n8n-login.json 2>/dev/null || true)"
+      login_body="$(cat "${N8N_TMP_DIR}/n8n-login.json" 2>/dev/null || true)"
       if [[ "${login_code}" == "200" ]] && n8n_body_is_json "${login_body}" && ! n8n_body_still_starting "${login_body}"; then
         auth_ok=1
       fi
@@ -269,16 +286,16 @@ n8n_bootstrap_mcp_token() {
     fi
 
     token=""
-    key_code="$(n8n_http_json /tmp/n8n-mcp-key.json \
+    key_code="$(n8n_http_json "${N8N_TMP_DIR}/n8n-mcp-key.json" \
       -b "${cookie_jar}" -X POST "${N8N_URL}/rest/mcp/api-key/rotate")"
-    key_json="$(cat /tmp/n8n-mcp-key.json 2>/dev/null || true)"
+    key_json="$(cat "${N8N_TMP_DIR}/n8n-mcp-key.json" 2>/dev/null || true)"
     if [[ "${key_code}" == "200" ]]; then
       token="$(n8n_extract_mcp_token "${key_json}" || true)"
     fi
     if [[ -z "${token}" ]]; then
-      key_code="$(n8n_http_json /tmp/n8n-mcp-key.json \
+      key_code="$(n8n_http_json "${N8N_TMP_DIR}/n8n-mcp-key.json" \
         -b "${cookie_jar}" "${N8N_URL}/rest/mcp/api-key")"
-      key_json="$(cat /tmp/n8n-mcp-key.json 2>/dev/null || true)"
+      key_json="$(cat "${N8N_TMP_DIR}/n8n-mcp-key.json" 2>/dev/null || true)"
       token="$(n8n_extract_mcp_token "${key_json}" || true)"
     fi
     if [[ -z "${token}" ]]; then
@@ -295,6 +312,10 @@ n8n_bootstrap_mcp_token() {
 }
 
 start_n8n() {
+  n8n_tmp_init || {
+    echo "warning: cannot create a private temp directory; n8n not started" >&2
+    return 1
+  }
   # Missing binary must not poll readiness (that wait is minutes).
   if n8n_start_server; then
     n8n_wait_ready || true
@@ -359,8 +380,9 @@ EOF
     pass "missing n8n does not wait for readiness"
   fi
 
-  cat >"${bin}/n8n" <<'EOF'
+  cat >"${bin}/n8n" <<EOF
 #!/usr/bin/env bash
+printf '%s\n' "\${N8N_LISTEN_ADDRESS:-unset}" >"${tmp}/n8n-listen"
 exit 0
 EOF
   chmod +x "${bin}/n8n"
@@ -372,6 +394,21 @@ EOF
   else
     fail "installed n8n still waits for readiness"
     printf '%s\n' "${out}" | sed 's/^/    /' >&2
+  fi
+  if [[ "$(cat "${tmp}/n8n-listen" 2>/dev/null)" == "127.0.0.1" ]]; then
+    pass "n8n listens on loopback by default"
+  else
+    fail "n8n listens on loopback by default (got $(cat "${tmp}/n8n-listen" 2>/dev/null || echo none))"
+  fi
+  if grep -Eq '^Nested1-[0-9a-f]{32}$' "${N8N_USER_FOLDER}/.owner_password" 2>/dev/null; then
+    pass "new owner password has 128 random bits"
+  else
+    fail "new owner password has 128 random bits"
+  fi
+  if [[ "$(stat -c '%a' "${N8N_USER_FOLDER}/.owner_password" 2>/dev/null)" == "600" ]]; then
+    pass "owner password file is mode 600"
+  else
+    fail "owner password file is mode 600"
   fi
 
   PATH="${saved_path}"

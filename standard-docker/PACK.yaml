@@ -1,6 +1,6 @@
 apiVersion: nested.ai/pack/v1
 name: standard-docker
-version: 0.1.0
+version: 0.1.1
 description: >-
   Nested Docker for the agent. Installs Docker CE (CLI, dockerd, buildx,
   compose) and starts dockerd on each boot when DOCKER_ENABLED is not false.
@@ -10,6 +10,12 @@ tags:
   - docker
 compat:
   agentMin: "0.0.0"
+env:
+  - name: DOCKER_ENABLED
+    required: false
+    description: >-
+      Unset, empty, or true starts dockerd on boot. Any other value (for
+      example false) keeps the Docker CLI installed and does not start dockerd.
 setup:
   - install-docker.sh
 services:

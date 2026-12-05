@@ -1,6 +1,6 @@
 apiVersion: nested.ai/pack/v1
 name: standard-builder
-version: 0.31.0
+version: 0.31.1
 description: >-
   Standard Nested builder agent capability pack, mirrored from the
   staging `builder` deployment (skills, subagents, formulas, MCP).

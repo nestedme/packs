@@ -1,6 +1,6 @@
 apiVersion: nested.ai/pack/v1
 name: standard-debugger
-version: 0.3.2
+version: 0.3.3
 description: >-
   Standard Nested debugger agent capability pack: investigate production
   incidents across Jaeger traces, Kubernetes pod logs, Helm releases, and
@@ -22,10 +22,9 @@ env:
     required: false
     description: >-
       Teleport Machine ID bot join token (join method: token). Needed when
-      clusters, apps, or Jaeger sit behind Teleport; bind it together with
-      TELEPORT_PROXY. Without Teleport, bind KUBECONFIG or run the agent with
-      in-cluster access. The bot role must allow listing/reading nodes, apps,
-      kube clusters, and DBs. Bind as a deploy secret.
+      clusters, apps, or Jaeger sit behind Teleport; bind it with
+      TELEPORT_PROXY. The bot role must list and read nodes, apps, kube
+      clusters, and DBs. Without Teleport, see the README for other access.
   - name: TELEPORT_PROXY
     required: false
     description: >-

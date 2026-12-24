@@ -268,6 +268,12 @@ helper="__KUBECONFIG_HELPER__"
 source "${helper}"
 prepare_kubeconfig
 
+# In a pod, the server takes the in-cluster address before KUBECONFIG. An agent
+# often cannot reach that address, and then the server never answers.
+if [[ -n "${KUBECONFIG:-}" ]]; then
+  unset KUBERNETES_SERVICE_HOST KUBERNETES_SERVICE_PORT
+fi
+
 exec "${bin}" --config "${config}" "$@"
 EOF
 )"
